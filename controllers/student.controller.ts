@@ -11,7 +11,8 @@ import { Quiz, QuizAttempt } from '../schemas/models/quiz.model.js';
 import { Message } from '../schemas/models/message.model.js';
 import { Notice } from '../schemas/models/notice.model.js';
 import { NotificationService } from '../services/notification.service.js';
-import { getPortalBaseUrl } from '../services/mail.service.js';
+import { mailService, getPortalBaseUrl } from '../services/mail.service.js';
+import { emailTemplates } from '../services/emailTemplates.js';
 import mongoose from 'mongoose';
 import chalk from 'chalk';
 
@@ -63,9 +64,9 @@ export const enrollCourse = async (req: any, res: Response) => {
         course.enrolledStudents.push(req.user.id);
         await course.save();
 
-        // Vercel-safe awaited notifications to Admins, Teacher, Student, and Linked Parent
+        // Notify Admins, Teacher, and Parent (in-app + email); send email-only confirmation to Student
         try {
-            const student = await User.findById(req.user.id).select('name parent');
+            const student = await User.findById(req.user.id).select('name email role parent notificationPrefs');
             const studentName = student?.name || 'A student';
             const baseUrl = getRequestBaseUrl(req);
 
@@ -88,21 +89,26 @@ export const enrollCourse = async (req: any, res: Response) => {
                     priority: 'medium',
                     baseUrl,
                 }),
-                NotificationService.send({
-                    recipient: req.user.id,
-                    type: 'ENROLLMENT',
-                    title: `Enrollment Confirmed: ${course.title}`,
-                    content: `You are now enrolled in "${course.title}".`,
-                    data: {
-                        template: 'enrollment',
-                        status: 'Approved',
-                        targetType: 'Course',
-                        targetName: course.title,
-                        baseUrl,
-                    },
-                    priority: 'medium',
-                }),
             ];
+
+            if (student?.email && student.notificationPrefs?.email !== false) {
+                tasks.push(
+                    mailService.sendMail({
+                        to: student.email,
+                        subject: `[MIFL] Enrollment Confirmed: ${course.title}`,
+                        html: emailTemplates.enrollmentUpdate(
+                            {
+                                status: 'Approved',
+                                targetType: 'Course',
+                                targetName: course.title,
+                                remarks: `You are now enrolled in "${course.title}".`,
+                            },
+                            student.role || 'student',
+                            baseUrl
+                        ),
+                    })
+                );
+            }
 
             if (course.teacher) {
                 tasks.push(
@@ -225,17 +231,17 @@ export const submitAssignment = async (req: any, res: Response) => {
             { upsert: true, new: true }
         );
 
-        // Notify teacher AND send submission receipt to student
+        // Notify teacher (in-app + email); send email-only submission receipt to student
         const [assignment, studentDoc] = await Promise.all([
             Assignment.findById(assignmentId).populate('course', 'title'),
-            User.findById(req.user.id).select('name'),
+            User.findById(req.user.id).select('name email role notificationPrefs'),
         ]);
         if (assignment) {
             const baseUrl = getRequestBaseUrl(req);
             const courseTitle = (assignment.course as any)?.title;
             const studentName = studentDoc?.name || 'A student';
 
-            await Promise.allSettled([
+            const submitTasks: Promise<unknown>[] = [
                 NotificationService.send({
                     recipient: new mongoose.Types.ObjectId(assignment.teacher) as any,
                     type: 'ACADEMIC',
@@ -252,21 +258,28 @@ export const submitAssignment = async (req: any, res: Response) => {
                     },
                     priority: 'medium'
                 }),
-                NotificationService.send({
-                    recipient: req.user.id,
-                    type: 'ACADEMIC',
-                    title: `Assignment Submitted: ${assignment.title}`,
-                    content: `Your submission for "${assignment.title}" has been received.`,
-                    data: {
-                        title: assignment.title,
-                        course: courseTitle,
-                        assignmentId: assignment._id,
-                        submissionId: submission._id,
-                        baseUrl,
-                    },
-                    priority: 'low',
-                }),
-            ]);
+            ];
+
+            if (studentDoc?.email && studentDoc.notificationPrefs?.email !== false) {
+                submitTasks.push(
+                    mailService.sendMail({
+                        to: studentDoc.email,
+                        subject: `[MIFL] Assignment Submitted: ${assignment.title}`,
+                        html: emailTemplates.academicUpdate(
+                            `Assignment Submitted: ${assignment.title}`,
+                            {
+                                title: assignment.title,
+                                course: courseTitle,
+                                description: `Your submission for "${assignment.title}" has been received.`,
+                            },
+                            studentDoc.role || 'student',
+                            baseUrl
+                        ),
+                    })
+                );
+            }
+
+            await Promise.allSettled(submitTasks);
         }
 
         res.status(201).json({ message: 'Assignment submitted', submission });

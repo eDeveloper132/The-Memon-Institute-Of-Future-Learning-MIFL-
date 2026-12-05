@@ -4,7 +4,8 @@ import { Course } from '../schemas/models/course.model.js';
 import { User } from '../schemas/models/user.model.js';
 import { EnrollmentRequest } from '../schemas/models/enrollmentRequest.model.js';
 import { NotificationService } from '../services/notification.service.js';
-import { getPortalBaseUrl } from '../services/mail.service.js';
+import { mailService, getPortalBaseUrl } from '../services/mail.service.js';
+import { emailTemplates } from '../services/emailTemplates.js';
 import chalk from 'chalk';
 
 /**
@@ -109,7 +110,7 @@ export const applyForEnrollment = async (req: any, res: Response) => {
         const protocol = String(req.headers['x-forwarded-proto'] || req.protocol);
         const baseUrl = getPortalBaseUrl(req.get('host'), protocol);
 
-        // Notify Admins, Applicant, and Linked Parent reliably (persisted + scoped socket + email)
+        // Notify Admins & Linked Parent (in-app + email); send email-only receipt to Student (no redundant in-app bell alert)
         const notifyTasks: Promise<unknown>[] = [
             NotificationService.notifyAdmins({
                 type: 'ENROLLMENT',
@@ -128,22 +129,26 @@ export const applyForEnrollment = async (req: any, res: Response) => {
                 priority: 'high',
                 baseUrl,
             }),
-            NotificationService.send({
-                recipient: student?._id as any,
-                type: 'ENROLLMENT',
-                title: `Enrollment Application Received: ${targetName}`,
-                content: `Your enrollment application for ${targetType} "${targetName}" has been submitted and is pending administrator review.`,
-                data: {
-                    template: 'enrollment',
-                    status: 'Pending Review',
-                    targetName,
-                    targetType,
-                    requestId: request._id,
-                    baseUrl,
-                },
-                priority: 'medium',
-            }),
         ];
+
+        if (student?.email && student.notificationPrefs?.email !== false) {
+            notifyTasks.push(
+                mailService.sendMail({
+                    to: student.email,
+                    subject: `[MIFL] Enrollment Application Submitted: ${targetName}`,
+                    html: emailTemplates.enrollmentUpdate(
+                        {
+                            status: 'Pending Review',
+                            targetName,
+                            targetType,
+                            remarks: `Your enrollment application for ${targetType} "${targetName}" has been submitted and is pending administrator review.`,
+                        },
+                        student.role || 'student',
+                        baseUrl
+                    ),
+                })
+            );
+        }
 
         if (student?.parent) {
             notifyTasks.push(
@@ -191,7 +196,7 @@ export const cancelEnrollmentRequest = async (req: any, res: Response) => {
 
         try {
             const [student, targetDoc] = await Promise.all([
-                User.findById(studentId).select('name parent'),
+                User.findById(studentId).select('name email role parent notificationPrefs'),
                 request.targetType === 'Class'
                     ? Class.findById(request.targetId).select('name')
                     : Course.findById(request.targetId).select('title'),
@@ -200,7 +205,7 @@ export const cancelEnrollmentRequest = async (req: any, res: Response) => {
             const protocol = String(req.headers['x-forwarded-proto'] || req.protocol);
             const baseUrl = getPortalBaseUrl(req.get('host'), protocol);
 
-            await Promise.allSettled([
+            const cancelTasks: Promise<unknown>[] = [
                 NotificationService.notifyAdmins({
                     type: 'ENROLLMENT',
                     title: `Enrollment Request Cancelled: ${targetName}`,
@@ -217,21 +222,28 @@ export const cancelEnrollmentRequest = async (req: any, res: Response) => {
                     priority: 'low',
                     baseUrl,
                 }),
-                NotificationService.send({
-                    recipient: studentId,
-                    type: 'ENROLLMENT',
-                    title: `Enrollment Application Cancelled: ${targetName}`,
-                    content: `Your pending enrollment application for ${request.targetType} "${targetName}" has been cancelled.`,
-                    data: {
-                        template: 'enrollment',
-                        status: 'Cancelled',
-                        targetName,
-                        targetType: request.targetType,
-                        baseUrl,
-                    },
-                    priority: 'low',
-                }),
-            ]);
+            ];
+
+            if (student?.email && student.notificationPrefs?.email !== false) {
+                cancelTasks.push(
+                    mailService.sendMail({
+                        to: student.email,
+                        subject: `[MIFL] Enrollment Application Cancelled: ${targetName}`,
+                        html: emailTemplates.enrollmentUpdate(
+                            {
+                                status: 'Cancelled',
+                                targetName,
+                                targetType: request.targetType,
+                                remarks: `Your pending enrollment application for ${request.targetType} "${targetName}" has been cancelled.`,
+                            },
+                            student.role || 'student',
+                            baseUrl
+                        ),
+                    })
+                );
+            }
+
+            await Promise.allSettled(cancelTasks);
         } catch (notifyErr) {
             console.error(chalk.red('[Enrollment Controller] cancel notification error:'), notifyErr);
         }
