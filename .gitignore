@@ -10,6 +10,7 @@ build/
 *.mjs.map
 *.d.ts
 *.d.ts.map
+!types/**/*.d.ts
 *.d.mts
 *.d.mts.map
 .vercel

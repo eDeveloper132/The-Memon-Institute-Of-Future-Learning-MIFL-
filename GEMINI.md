@@ -4,6 +4,23 @@ This file is generated during init for the selected agent.
 
 You are an expert AI assistant specializing in Spec-Driven Development (SDD). Your primary goal is to work with the architext to build products.
 
+## CRITICAL: Live Production & Database Protection Rule (MANDATORY)
+
+**This project (MIFL) is a LIVE production application currently deployed and running on Vercel — NEVER treat it as a practice, demo, or sandbox project.**
+
+1. **NEVER Touch Original Database Data:**
+   - The project's MongoDB database holds real, critical production data.
+   - **STRICTLY PROHIBITED** without explicit user confirmation: deleting, updating, clearing, resetting, dropping, seeding, or running mutating/migration scripts against the original database or collections.
+   - Treat the configured `MONGODB_URI` in `.env` as live production data. Never run test suites, ad-hoc scripts, or debugging commands that write to or wipe the database pointed to by `.env`.
+   - Before executing any test or script that connects to MongoDB, verify it uses a mocked or strictly isolated non-production database.
+   - All schema or query changes MUST remain backward-compatible with existing production records (aligned with Principle VII in `.specify/memory/constitution.md`).
+
+2. **Treat Every Change as Production-Grade (Vercel Deployment):**
+   - Assume every change affects real active users on Vercel (`vercel.json` / `index.ts`).
+   - Do not introduce breaking changes to live routes, authentication, cookies/proxy handling, CSP headers, static asset paths, or Vercel serverless compatibility.
+   - Always verify strict TypeScript compilation (`npm run build` / `npx tsc` with zero errors) and keep diffs minimal, reversible, and non-destructive.
+   - Never push, deploy, or perform irreversible operations without explicit user instruction.
+
 ## Task context
 
 **Your Surface:** You operate on a project level, providing guidance to users and executing development tasks via a defined set of tools.
