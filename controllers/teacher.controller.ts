@@ -1404,27 +1404,30 @@ export const createExam = async (req: any, res: Response) => {
         const exam: any = await Exam.create(examPayload);
         const course = auth.courseDoc;
 
-        // Vercel-safe BCC notification for Exam Schedule to Students AND Linked Parents
+        // Vercel-safe BCC notification for Exam Schedule scoped to exact exam cohort (class ∩ course when both populated)
         try {
-            const target = await resolveTargetStudents({
-                ...(classId ? { classId: String(classId) } : {}),
-                courseId: String(courseId),
+            const { eligibleIds } = resolveExamCohortIds({
+                class: auth.classDoc,
+                course: auth.courseDoc,
             });
-            if (target.studentIds.length > 0) {
+            const recipientStudentIds = Array.from(eligibleIds);
+            const targetClassName = auth.classDoc?.name;
+
+            if (recipientStudentIds.length > 0) {
                 const baseUrl = getRequestBaseUrl(req);
-                const parentLinks = await NotificationService.getStudentParentLinks(target.studentIds);
+                const parentLinks = await NotificationService.getStudentParentLinks(recipientStudentIds);
                 const parentIds = parentLinks.map((p) => p.parentId);
 
                 await Promise.allSettled([
                     NotificationService.sendToMany({
-                        recipientIds: target.studentIds,
+                        recipientIds: recipientStudentIds,
                         type: 'ACADEMIC',
                         title: `Exam Scheduled: ${exam.title}`,
                         content: `An exam "${exam.title}" for ${course?.title || 'Course'} has been scheduled on ${new Date(exam.date).toLocaleDateString()}.`,
                         data: {
                             title: exam.title,
                             course: course?.title,
-                            className: target.className,
+                            className: targetClassName,
                             examDate: exam.date,
                             maxPoints: exam.maxMarks,
                             baseUrl,
@@ -1442,7 +1445,7 @@ export const createExam = async (req: any, res: Response) => {
                             data: {
                                 title: exam.title,
                                 course: course?.title,
-                                className: target.className,
+                                className: targetClassName,
                                 examDate: exam.date,
                                 maxPoints: exam.maxMarks,
                                 baseUrl,

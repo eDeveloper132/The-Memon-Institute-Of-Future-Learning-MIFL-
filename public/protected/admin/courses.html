@@ -158,6 +158,13 @@
     <script type="module">
         import { showToast } from '/components/ui-components.js?v=1.6';
 
+        const escapeHtml = (val) => String(val ?? '')
+            .replace(/&/g, '&amp;')
+            .replace(/</g, '&lt;')
+            .replace(/>/g, '&gt;')
+            .replace(/"/g, '&quot;')
+            .replace(/'/g, '&#39;');
+
         let allTeachers = [],
             allStudents = [],
             allCourses = [],
@@ -189,7 +196,7 @@
                     }
                 });
 
-                await Promise.all([fetchCourses(), fetchTeachers(), fetchStudents()]);
+                await Promise.all([fetchCourses(), fetchTeachers(), fetchStudents(), fetchDepartments()]);
             } catch (err) { console.error('Init error:', err); }
         }
 
@@ -242,18 +249,17 @@
         async function fetchTeachers() {
             const res = await fetch('/api/admin/users?role=teacher');
             const data = await res.json();
-            allTeachers = data.users;
+            allTeachers = data.users || [];
             document.getElementById('teacherSelect').innerHTML = '<option value="">Select Teacher</option>' + 
-                allTeachers.map(t => `<option value="${t._id}">${t.name}</option>`).join('');
+                allTeachers.map(t => `<option value="${escapeHtml(t._id)}">${escapeHtml(t.name)}</option>`).join('');
         }
 
         async function fetchDepartments() {
             const res = await fetch('/api/admin/departments');
             const { departments } = await res.json();
             document.getElementById('departmentSelect').innerHTML = '<option value="">Select Dept</option>' + 
-                departments.map(d => `<option value="${d._id}">${d.name}</option>`).join('');
+                (departments || []).map(d => `<option value="${escapeHtml(d._id)}">${escapeHtml(d.name)}</option>`).join('');
         }
-        fetchDepartments();
 
         async function fetchCourses() {
             const res = await fetch('/api/admin/courses');
@@ -267,48 +273,50 @@
             grid.innerHTML = courses.length ? '' : '<div class="col-span-full text-center py-20 text-gray-500">No courses found.</div>';
 
             courses.forEach(c => {
+                const safeId = escapeHtml(c._id);
+                const safeTitle = escapeHtml(c.title);
                 const card = document.createElement('div');
                 card.className = 'bg-white rounded-xl shadow-sm border border-gray-100 p-6 hover:shadow-md transition';
                 card.innerHTML = `
                     <div class="flex justify-between items-start mb-4">
                         <div class="flex gap-2">
                             <span class="bg-blue-50 text-blue-600 px-3 py-1 rounded-lg text-[10px] font-black uppercase tracking-widest border border-blue-100">
-                                ${c.code}
+                                ${escapeHtml(c.code)}
                             </span>
                             <span class="bg-gray-100 text-gray-600 px-3 py-1 rounded-lg text-[10px] font-black uppercase tracking-widest">
-                                ${Number(c.credits).toFixed(1)} Credits
+                                ${Number(c.credits || 0).toFixed(1)} Credits
                             </span>
                         </div>
                         <span class="text-[10px] text-gray-400 font-bold uppercase tracking-tighter">
-                            ${c.department?.name || 'General'}
+                            ${escapeHtml(c.department?.name || 'General')}
                         </span>
                     </div>
-                    <h3 class="text-xl font-bold text-gray-900 mb-2 truncate" title="${c.title}">
-                        ${c.title}
+                    <h3 class="text-xl font-bold text-gray-900 mb-2 truncate" title="${safeTitle}">
+                        ${safeTitle}
                     </h3>
                     <div class="flex justify-between items-end mb-6">
                         <p class="text-sm text-gray-500">
-                            Teacher: <span class="text-blue-600 font-bold">${c.teacher?.name || 'Unassigned'}</span>
+                            Teacher: <span class="text-blue-600 font-bold">${escapeHtml(c.teacher?.name || 'Unassigned')}</span>
                         </p>
                         <div class="flex gap-4 text-right">
                             <div>
                                 <p class="text-[9px] font-black text-gray-400 uppercase tracking-widest">Enrollment</p>
-                                <button data-action="fee" data-id="${c._id}" data-feetype="enrollment" data-fee="${c.enrollmentFee || 0}" class="text-xs font-black text-blue-600 hover:scale-110 transition">PKR ${c.enrollmentFee || 0}</button>
+                                <button data-action="fee" data-id="${safeId}" data-feetype="enrollment" data-fee="${Number(c.enrollmentFee || 0)}" class="text-xs font-black text-blue-600 hover:scale-110 transition">PKR ${Number(c.enrollmentFee || 0).toLocaleString()}</button>
                             </div>
                             <div>
                                 <p class="text-[9px] font-black text-gray-400 uppercase tracking-widest">Monthly</p>
-                                <button data-action="fee" data-id="${c._id}" data-feetype="monthly" data-fee="${c.monthlyFee || 0}" class="text-xs font-black text-green-600 hover:scale-110 transition">PKR ${c.monthlyFee || 0}</button>
+                                <button data-action="fee" data-id="${safeId}" data-feetype="monthly" data-fee="${Number(c.monthlyFee || 0)}" class="text-xs font-black text-green-600 hover:scale-110 transition">PKR ${Number(c.monthlyFee || 0).toLocaleString()}</button>
                             </div>
                         </div>
                     </div>
                     <div class="flex border-t border-gray-50 pt-4 gap-2">
-                        <button data-action="view" data-id="${c._id}" data-title="${c.title}" class="flex-1 bg-gray-50 text-gray-700 py-2 rounded-lg font-bold text-xs hover:bg-gray-100 transition">View</button>
-                        <button data-action="batches" data-id="${c._id}" data-title="${c.title}" class="flex-1 bg-blue-50 text-blue-600 py-2 rounded-lg font-bold text-xs hover:bg-blue-600 hover:text-white transition">Batches</button>
-                        <button data-action="lock" data-id="${c._id}" data-locked="${!c.curriculumLocked}" class="l-btn w-10 h-10 ${c.curriculumLocked ? 'bg-orange-100 text-orange-600' : 'bg-gray-50 text-gray-400'} rounded-lg flex items-center justify-center hover:bg-orange-600 hover:text-white transition" title="${c.curriculumLocked ? 'Unlock' : 'Lock'} Curriculum">
+                        <button data-action="view" data-id="${safeId}" data-title="${safeTitle}" class="flex-1 bg-gray-50 text-gray-700 py-2 rounded-lg font-bold text-xs hover:bg-gray-100 transition">View</button>
+                        <button data-action="batches" data-id="${safeId}" data-title="${safeTitle}" class="flex-1 bg-blue-50 text-blue-600 py-2 rounded-lg font-bold text-xs hover:bg-blue-600 hover:text-white transition">Batches</button>
+                        <button data-action="lock" data-id="${safeId}" data-locked="${!c.curriculumLocked}" class="l-btn w-10 h-10 ${c.curriculumLocked ? 'bg-orange-100 text-orange-600' : 'bg-gray-50 text-gray-400'} rounded-lg flex items-center justify-center hover:bg-orange-600 hover:text-white transition" title="${c.curriculumLocked ? 'Unlock' : 'Lock'} Curriculum">
                             <i class="fa-solid fa-${c.curriculumLocked ? 'lock' : 'lock-open'}"></i>
                         </button>
-                        <button data-action="edit" data-id="${c._id}" class="w-10 h-10 bg-indigo-50 text-indigo-600 rounded-lg flex items-center justify-center hover:bg-indigo-600 hover:text-white transition"><i class="fa-solid fa-pen-to-square"></i></button>
-                        <button data-action="delete" data-id="${c._id}" data-title="${c.title}" class="w-10 h-10 bg-red-50 text-red-500 rounded-lg flex items-center justify-center hover:bg-red-500 hover:text-white transition"><i class="fa-solid fa-trash-can"></i></button>
+                        <button data-action="edit" data-id="${safeId}" class="w-10 h-10 bg-indigo-50 text-indigo-600 rounded-lg flex items-center justify-center hover:bg-indigo-600 hover:text-white transition"><i class="fa-solid fa-pen-to-square"></i></button>
+                        <button data-action="delete" data-id="${safeId}" data-title="${safeTitle}" class="w-10 h-10 bg-red-50 text-red-500 rounded-lg flex items-center justify-center hover:bg-red-500 hover:text-white transition"><i class="fa-solid fa-trash-can"></i></button>
                     </div>
                 `;
                 grid.appendChild(card);
@@ -370,7 +378,7 @@
             available.forEach(s => {
                 const tag = document.createElement('div');
                 tag.className = 'bg-white border border-blue-200 rounded-full px-3 py-1 text-[11px] shadow-sm flex items-center hover:bg-blue-600 hover:text-white transition cursor-pointer';
-                tag.innerHTML = `<div class="w-1.5 h-1.5 rounded-full bg-green-500 mr-2"></div><span class="font-bold">${s.name}</span>`;
+                tag.innerHTML = `<div class="w-1.5 h-1.5 rounded-full bg-green-500 mr-2"></div><span class="font-bold">${escapeHtml(s.name)}</span>`;
                 tag.onclick = () => openQuickAssign(s);
                 container.appendChild(tag);
             });
@@ -384,7 +392,7 @@
             currentBatches.forEach(b => {
                 const btn = document.createElement('button');
                 btn.className = 'w-full p-3 text-left hover:bg-blue-50 flex justify-between items-center group transition border-b last:border-0';
-                btn.innerHTML = `<span class="font-bold text-gray-700">${b.name}</span><i class="fa-solid fa-plus text-blue-500"></i>`;
+                btn.innerHTML = `<span class="font-bold text-gray-700">${escapeHtml(b.name)}</span><i class="fa-solid fa-plus text-blue-500"></i>`;
                 btn.onclick = async () => {
                     if (!b.students.some(id => String(id._id || id) === String(student._id))) {
                         b.students.push(student._id);
@@ -406,13 +414,13 @@
                 div.className = 'bg-white rounded-xl p-5 border border-gray-200 shadow-sm';
                 div.innerHTML = `
                     <div class="flex justify-between items-center mb-4">
-                        <h4 class="font-bold text-blue-600">${b.name}</h4>
+                        <h4 class="font-bold text-blue-600">${escapeHtml(b.name)}</h4>
                         <button class="rb-btn text-red-400 hover:text-red-600 transition"><i class="fa-solid fa-trash-can"></i></button>
                     </div>
                     <div class="flex flex-wrap gap-2 mb-4">
                         ${(b.students || []).map(sid => {
                             const s = allStudents.find(st => String(st._id) === String(sid._id || sid));
-                            return s ? `<span class="bg-gray-100 text-gray-700 px-2 py-1 rounded-lg text-xs flex items-center border border-gray-200">${s.name}<button class="rs-btn ml-2 text-gray-400 hover:text-red-500" data-sid="${s._id}">&times;</button></span>` : '';
+                            return s ? `<span class="bg-gray-100 text-gray-700 px-2 py-1 rounded-lg text-xs flex items-center border border-gray-200">${escapeHtml(s.name)}<button class="rs-btn ml-2 text-gray-400 hover:text-red-500" data-sid="${escapeHtml(s._id)}">&times;</button></span>` : '';
                         }).join('')}
                     </div>
                 `;
@@ -433,7 +441,9 @@
                 headers: { 'Content-Type': 'application/json' },
                 body: JSON.stringify({ batches: clean })
             });
+            const data = await res.json().catch(() => ({}));
             if (res.ok) { showToast('Updated Successfully'); await fetchStudents(); await refreshBatchView(); }
+            else { showToast(data.message || 'Failed to update batches', 'error'); }
         }
 
         document.getElementById('addBatchForm').onsubmit = async (e) => {
@@ -445,8 +455,20 @@
 
         confirmDeleteBtn.onclick = async () => {
             if (!courseToDeleteId) return;
-            const res = await fetch(`/api/admin/courses/${courseToDeleteId}`, { method: 'DELETE' });
-            if (res.ok) { showToast('Deleted'); modalElements.delete.classList.add('hidden'); fetchCourses(); }
+            try {
+                const res = await fetch(`/api/admin/courses/${courseToDeleteId}`, { method: 'DELETE' });
+                const data = await res.json().catch(() => ({}));
+                if (res.ok) {
+                    showToast(data.message || 'Course deleted');
+                    modalElements.delete.classList.add('hidden');
+                    fetchCourses();
+                } else {
+                    showToast(data.message || 'Cannot delete course', 'error');
+                    modalElements.delete.classList.add('hidden');
+                }
+            } catch (err) {
+                showToast('Network error', 'error');
+            }
         };
 
         async function toggleCurriculumLock(type, id, isLocked) {
@@ -509,15 +531,15 @@
                 batchSection.innerHTML = `
                     <h4 class="text-sm font-black text-blue-600 uppercase tracking-widest mb-3 flex items-center">
                         <i class="fa-solid fa-layer-group mr-2 opacity-50"></i>
-                        ${batch.name} <span class="ml-2 px-2 py-0.5 bg-blue-100 text-[10px] rounded-full">${(batch.students || []).length} Students</span>
+                        ${escapeHtml(batch.name)} <span class="ml-2 px-2 py-0.5 bg-blue-100 text-[10px] rounded-full">${(batch.students || []).length} Students</span>
                     </h4>
                     <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
                         ${(batch.students || []).map(s => `
                             <div class="flex items-center p-3 bg-gray-50 rounded-xl border border-gray-100 hover:border-blue-200 transition group">
-                                <div class="w-8 h-8 rounded-lg bg-white text-blue-600 flex items-center justify-center font-bold mr-3 shadow-sm border border-gray-100 group-hover:bg-blue-600 group-hover:text-white transition">${s.name ? s.name.charAt(0) : '?'}</div>
+                                <div class="w-8 h-8 rounded-lg bg-white text-blue-600 flex items-center justify-center font-bold mr-3 shadow-sm border border-gray-100 group-hover:bg-blue-600 group-hover:text-white transition">${escapeHtml(s.name ? s.name.charAt(0) : '?')}</div>
                                 <div class="min-w-0">
-                                    <p class="font-bold text-gray-900 text-sm truncate">${s.name || 'Unknown Student'}</p>
-                                    <p class="text-[10px] text-gray-400 truncate">${s.email || 'No email'}</p>
+                                    <p class="font-bold text-gray-900 text-sm truncate">${escapeHtml(s.name || 'Unknown Student')}</p>
+                                    <p class="text-[10px] text-gray-400 truncate">${escapeHtml(s.email || 'No email')}</p>
                                 </div>
                             </div>
                         `).join('')}

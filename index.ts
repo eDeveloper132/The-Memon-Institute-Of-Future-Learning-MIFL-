@@ -18,9 +18,12 @@ import chatRoutes from "./routes/chat.routes.js";
 import enrollmentRoutes from "./routes/enrollment.routes.js";
 import notificationRoutes from "./routes/notification.routes.js";
 import publicRoutes from "./routes/public.routes.js";
-import { authenticate, authorize } from "./middlewares/auth.js";
+import { authenticate, authorize, getJwtSecret } from "./middlewares/auth.js";
 
 import { setupSocket } from "./socket.js";
+
+// Fail fast on startup if JWT_SECRET is missing (outside test runs)
+getJwtSecret();
 
 const app = express();
 

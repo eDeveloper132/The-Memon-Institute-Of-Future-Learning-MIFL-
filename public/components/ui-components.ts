@@ -292,7 +292,7 @@ class UINavbar extends HTMLElement {
                         <div class="flex flex-col items-center gap-6">
                             <div class="relative group">
                                 <div class="w-32 h-32 rounded-[2.5rem] bg-blue-50 border-4 border-white shadow-xl overflow-hidden flex items-center justify-center group-hover:shadow-blue-200 transition-all duration-500">
-                                    <img id="modalAvatar" src="${user.profilePicture || ''}" class="w-full h-full object-cover ${user.profilePicture ? '' : 'hidden'}">
+                                    <img id="modalAvatar" src="${escapeUiHtml(user.profilePicture || '')}" class="w-full h-full object-cover ${user.profilePicture ? '' : 'hidden'}">
                                     <i id="modalAvatarPlaceholder" class="fa-solid fa-user text-4xl text-blue-200 ${user.profilePicture ? 'hidden' : ''}"></i>
                                     <div class="absolute inset-0 bg-black/40 opacity-0 group-hover:opacity-100 transition-opacity flex items-center justify-center">
                                         <i class="fa-solid fa-camera text-white text-2xl"></i>
@@ -313,12 +313,12 @@ class UINavbar extends HTMLElement {
                         <form id="profileForm" class="grid grid-cols-1 md:grid-cols-2 gap-6">
                             <div class="md:col-span-2">
                                 <label class="block text-[10px] font-black text-gray-400 uppercase tracking-widest mb-2 ml-1">Full Name</label>
-                                <input type="text" name="name" value="${user.name || ''}" class="w-full px-5 py-3.5 bg-gray-50 border border-gray-100 rounded-2xl focus:ring-4 focus:ring-blue-500/10 focus:border-blue-500 outline-none transition font-bold" required>
+                                <input type="text" name="name" value="${escapeUiHtml(user.name || '')}" class="w-full px-5 py-3.5 bg-gray-50 border border-gray-100 rounded-2xl focus:ring-4 focus:ring-blue-500/10 focus:border-blue-500 outline-none transition font-bold" required>
                             </div>
 
                             <div>
                                 <label class="block text-[10px] font-black text-gray-400 uppercase tracking-widest mb-2 ml-1">Phone Number</label>
-                                <input type="text" name="phoneNumber" value="${user.phoneNumber || ''}" class="w-full px-5 py-3.5 bg-gray-50 border border-gray-100 rounded-2xl focus:ring-4 focus:ring-blue-500/10 focus:border-blue-500 outline-none transition font-bold" required>
+                                <input type="text" name="phoneNumber" value="${escapeUiHtml(user.phoneNumber || '')}" class="w-full px-5 py-3.5 bg-gray-50 border border-gray-100 rounded-2xl focus:ring-4 focus:ring-blue-500/10 focus:border-blue-500 outline-none transition font-bold" required>
                             </div>
 
                             <div>
@@ -326,12 +326,12 @@ class UINavbar extends HTMLElement {
                                     <label class="block text-[10px] font-black text-gray-400 uppercase tracking-widest">Email Address</label>
                                     <a href="/api/auth/change-email" class="text-[10px] font-black text-blue-600 hover:underline uppercase tracking-wider">Change Email</a>
                                 </div>
-                                <input type="email" value="${user.email || ''}" class="w-full px-5 py-3.5 bg-gray-100 border border-gray-100 rounded-2xl text-gray-400 font-bold outline-none cursor-not-allowed" disabled>
+                                <input type="email" value="${escapeUiHtml(user.email || '')}" class="w-full px-5 py-3.5 bg-gray-100 border border-gray-100 rounded-2xl text-gray-400 font-bold outline-none cursor-not-allowed" disabled>
                             </div>
 
                             <div class="md:col-span-2">
                                 <label class="block text-[10px] font-black text-gray-400 uppercase tracking-widest mb-2 ml-1">Address</label>
-                                <textarea name="address" rows="2" class="w-full px-5 py-3.5 bg-gray-50 border border-gray-100 rounded-2xl focus:ring-4 focus:ring-blue-500/10 focus:border-blue-500 outline-none transition font-bold resize-none">${user.address || ''}</textarea>
+                                <textarea name="address" rows="2" class="w-full px-5 py-3.5 bg-gray-50 border border-gray-100 rounded-2xl focus:ring-4 focus:ring-blue-500/10 focus:border-blue-500 outline-none transition font-bold resize-none">${escapeUiHtml(user.address || '')}</textarea>
                             </div>
 
                             <div>
@@ -353,7 +353,7 @@ class UINavbar extends HTMLElement {
                             ${user.role === 'teacher' ? `
                                 <div class="md:col-span-2">
                                     <label class="block text-[10px] font-black text-gray-400 uppercase tracking-widest mb-2 ml-1">Qualifications (Comma separated)</label>
-                                    <input type="text" name="qualification" value="${(user.qualification || []).join(', ')}" class="w-full px-5 py-3.5 bg-gray-50 border border-gray-100 rounded-2xl focus:ring-4 focus:ring-blue-500/10 focus:border-blue-500 outline-none transition font-bold" placeholder="e.g. M.Phil, PhD">
+                                    <input type="text" name="qualification" value="${escapeUiHtml((user.qualification || []).join(', '))}" class="w-full px-5 py-3.5 bg-gray-50 border border-gray-100 rounded-2xl focus:ring-4 focus:ring-blue-500/10 focus:border-blue-500 outline-none transition font-bold" placeholder="e.g. M.Phil, PhD">
                                 </div>
                             ` : ''}
 
@@ -363,11 +363,11 @@ class UINavbar extends HTMLElement {
                                     <div class="grid grid-cols-1 md:grid-cols-2 gap-4">
                                         <div>
                                             <label class="block text-[8px] font-black text-gray-400 uppercase tracking-widest mb-1 ml-1">Contact Name</label>
-                                            <input type="text" name="emergencyContact_name" value="${user.emergencyContact?.name || ''}" class="w-full px-4 py-2.5 bg-white border border-gray-100 rounded-xl focus:ring-2 focus:ring-blue-500 outline-none transition font-bold text-sm">
+                                            <input type="text" name="emergencyContact_name" value="${escapeUiHtml(user.emergencyContact?.name || '')}" class="w-full px-4 py-2.5 bg-white border border-gray-100 rounded-xl focus:ring-2 focus:ring-blue-500 outline-none transition font-bold text-sm">
                                         </div>
                                         <div>
                                             <label class="block text-[8px] font-black text-gray-400 uppercase tracking-widest mb-1 ml-1">Contact Phone</label>
-                                            <input type="text" name="emergencyContact_phoneNumber" value="${user.emergencyContact?.phoneNumber || ''}" class="w-full px-4 py-2.5 bg-white border border-gray-100 rounded-xl focus:ring-2 focus:ring-blue-500 outline-none transition font-bold text-sm">
+                                            <input type="text" name="emergencyContact_phoneNumber" value="${escapeUiHtml(user.emergencyContact?.phoneNumber || '')}" class="w-full px-4 py-2.5 bg-white border border-gray-100 rounded-xl focus:ring-2 focus:ring-blue-500 outline-none transition font-bold text-sm">
                                         </div>
                                     </div>
                                 </div>
@@ -791,8 +791,8 @@ class UICard extends HTMLElement {
 
         this.innerHTML = `
             <div class="bg-white p-6 rounded-xl shadow-sm border-l-4 ${borderColors[color] || 'border-blue-500'} h-full transition transform hover:scale-[1.02]">
-                <h3 class="text-lg font-bold text-gray-700">${title}</h3>
-                <p class="text-3xl font-bold mt-2 text-gray-900">${value}</p>
+                <h3 class="text-lg font-bold text-gray-700">${escapeUiHtml(title)}</h3>
+                <p class="text-3xl font-bold mt-2 text-gray-900">${escapeUiHtml(value)}</p>
             </div>
         `;
     }
@@ -804,7 +804,7 @@ class UISpinner extends HTMLElement {
         this.innerHTML = `
             <div class="flex flex-col items-center justify-center py-20 w-full">
                 <div class="animate-spin rounded-full h-12 w-12 border-4 border-blue-100 border-t-blue-600"></div>
-                <p class="mt-4 text-gray-400 font-bold text-sm tracking-widest uppercase">${text}</p>
+                <p class="mt-4 text-gray-400 font-bold text-sm tracking-widest uppercase">${escapeUiHtml(text)}</p>
             </div>
         `;
     }
@@ -877,15 +877,27 @@ export const showToast = (message: string, type: 'success' | 'error' | 'info' = 
         info: 'bg-blue-600'
     };
 
-    toast.className = `${colors[type]} text-white px-6 py-3 rounded-lg shadow-2xl transform translate-y-10 opacity-0 transition-all duration-300 pointer-events-auto flex items-center min-w-[300px]`;
-    
+    toast.className = `${colors[type] || colors.info} text-white px-6 py-3 rounded-lg shadow-2xl transform translate-y-10 opacity-0 transition-all duration-300 pointer-events-auto flex items-center min-w-[300px]`;
+
     const icon = type === 'success' ? 'circle-check' : type === 'error' ? 'circle-xmark' : 'circle-info';
-    
-    toast.innerHTML = `
-        <i class="fa-solid fa-${icon} mr-3 text-lg"></i>
-        <span class="flex-1 font-medium">${message}</span>
-        <button class="ml-4 hover:opacity-70">&times;</button>
-    `;
+
+    // Pure DOM construction with textContent prevents stored/reflected XSS from user-controlled messages (e.g. login names)
+    const iconEl = document.createElement('i');
+    iconEl.className = `fa-solid fa-${icon} mr-3 text-lg`;
+
+    const msgEl = document.createElement('span');
+    msgEl.className = 'flex-1 font-medium whitespace-pre-line';
+    msgEl.textContent = String(message ?? '');
+
+    const closeBtn = document.createElement('button');
+    closeBtn.type = 'button';
+    closeBtn.className = 'ml-4 hover:opacity-70';
+    closeBtn.setAttribute('aria-label', 'Dismiss notification');
+    closeBtn.textContent = '\u00d7';
+
+    toast.appendChild(iconEl);
+    toast.appendChild(msgEl);
+    toast.appendChild(closeBtn);
 
     container.appendChild(toast);
 
@@ -899,7 +911,7 @@ export const showToast = (message: string, type: 'success' | 'error' | 'info' = 
         setTimeout(() => toast.remove(), 300);
     };
 
-    toast.querySelector('button')?.addEventListener('click', remove);
+    closeBtn.addEventListener('click', remove);
     setTimeout(remove, 5000);
 };
 
@@ -1040,9 +1052,9 @@ export const initSocket = async (user: any) => {
 
     // Unified Event Listeners (Same for Sockets and Polling)
     socket.on('notification', (data: any) => {
-        const title = escapeUiHtml(data.title || 'Notification');
-        const content = escapeUiHtml(data.content || data.message || '');
-        showToast(`<strong>${title}</strong><br>${content}`, 'info');
+        const title = String(data?.title || 'Notification');
+        const content = String(data?.content || data?.message || '');
+        showToast(content ? `${title}\n${content}` : title, 'info');
         document.dispatchEvent(new CustomEvent('newNotification', { detail: data }));
     });
     socket.on('receiveMessage', (message: any) => {
@@ -1074,7 +1086,7 @@ const startPollingFallback = (user: any, updateStatus: Function) => {
                         document.dispatchEvent(new CustomEvent('newMessage', { detail: msg }));
                         // Also trigger a toast if not on the messages page
                         if (!window.location.pathname.includes('messages.html')) {
-                            showToast(`New message from ${escapeUiHtml(msg.sender?.name || 'Someone')}`, 'info');
+                            showToast(`New message from ${msg.sender?.name || 'Someone'}`, 'info');
                         }
                     });
                 }

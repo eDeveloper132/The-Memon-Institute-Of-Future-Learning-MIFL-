@@ -13,6 +13,7 @@ const mockClassFind = jest.fn<any>();
 const mockClassFindOneAndUpdate = jest.fn<any>();
 const mockClassFindByIdAndUpdate = jest.fn<any>();
 const mockRoleTransition = jest.fn<any>().mockResolvedValue(undefined);
+const mockNotifySendToMany = jest.fn<any>().mockResolvedValue({ notifiedCount: 0, emailedCount: 0 });
 const mockCourseFindById = jest.fn<any>();
 const mockCourseFind = jest.fn<any>();
 const mockCourseExists = jest.fn<any>();
@@ -137,7 +138,7 @@ jest.unstable_mockModule('../services/role.service.js', () => ({
 jest.unstable_mockModule('../services/notification.service.js', () => ({
     NotificationService: {
         send: jest.fn<any>().mockResolvedValue(undefined),
-        sendToMany: jest.fn<any>().mockResolvedValue({ notifiedCount: 0, emailedCount: 0 }),
+        sendToMany: mockNotifySendToMany,
         notifyAdmins: jest.fn<any>().mockResolvedValue(undefined),
         broadcast: jest.fn<any>().mockResolvedValue(undefined),
         getStudentParentLinks: jest.fn<any>().mockResolvedValue([]),
@@ -676,6 +677,11 @@ describe('Student & Teacher Portal Audit Remediation (Isolated Mocked Unit Tests
             resCapRace
         );
         expect(resCapRace.status).toHaveBeenCalledWith(409);
+        // Verify batch-aware $setUnion capacity predicate was sent to Class.findOneAndUpdate
+        const capFilterArg = JSON.stringify(mockClassFindOneAndUpdate.mock.calls[0]?.[0] || {});
+        expect(capFilterArg).toContain('batches.students');
+        expect(capFilterArg).toContain('$setUnion');
+        expect(capFilterArg).toContain('$reduce');
         expect(mockEnrollmentFindByIdAndUpdate).toHaveBeenCalledWith(
             reqId,
             expect.objectContaining({ $set: { status: 'pending' } })
@@ -822,5 +828,50 @@ describe('Student & Teacher Portal Audit Remediation (Isolated Mocked Unit Tests
             resNonOverlap
         );
         expect(resNonOverlap.status).toHaveBeenCalledWith(403);
+
+        // 3. Overlapping class & course -> createExam notifies ONLY intersection cohort [sShared]
+        jest.clearAllMocks();
+        mockClassFindById.mockReturnValue({
+            select: jest.fn<any>().mockResolvedValue({
+                _id: classId,
+                name: 'Class 8A',
+                classTeacher: teacherId,
+                students: [sClassOnly, sShared],
+                batches: [],
+            }),
+        });
+        mockCourseFindById.mockReturnValue({
+            select: jest.fn<any>().mockResolvedValue({
+                _id: courseId,
+                title: 'Shared Physics',
+                teacher: teacherId,
+                enrolledStudents: [sShared, sCourseOnly],
+                batches: [],
+            }),
+        });
+        mockExamCreate.mockResolvedValue({
+            _id: examId,
+            title: 'Shared Exam',
+            date: new Date('2026-12-22'),
+            maxMarks: 100,
+        });
+
+        const resCreateShared = createMockRes();
+        await teacherCtrl.createExam(
+            {
+                user: { id: teacherId, role: 'teacher' },
+                body: { title: 'Shared Exam', course: courseId, class: classId, date: '2026-12-22', maxMarks: 100 },
+                headers: {},
+                protocol: 'https',
+                get: () => 'mifl.app',
+            },
+            resCreateShared
+        );
+        expect(resCreateShared.status).toHaveBeenCalledWith(201);
+        expect(mockNotifySendToMany).toHaveBeenCalledWith(
+            expect.objectContaining({
+                recipientIds: [sShared],
+            })
+        );
     });
 });

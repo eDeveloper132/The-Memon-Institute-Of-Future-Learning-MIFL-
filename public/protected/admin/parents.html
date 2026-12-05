@@ -245,6 +245,12 @@
          */
 
         const normalizeId = (id) => id ? String(id) : '';
+        const escapeHtml = (val) => String(val ?? '')
+            .replace(/&/g, '&amp;')
+            .replace(/</g, '&lt;')
+            .replace(/>/g, '&gt;')
+            .replace(/"/g, '&quot;')
+            .replace(/'/g, '&#39;');
 
         /**
          * MODAL ACTIONS
@@ -326,12 +332,12 @@
 
             try {
                 const res = await fetch(`/api/admin/users/${parentToDeleteId}`, { method: 'DELETE' });
+                const data = await res.json().catch(() => ({}));
                 if (res.ok) {
-                    showToast('Parent account removed');
+                    showToast(data.message || 'Parent account removed');
                     closeModal('deleteParentModal');
                     await fetchParents();
                 } else {
-                    const data = await res.json();
                     showToast(data.message || 'Deletion failed', 'error');
                 }
             } catch (err) {
@@ -371,9 +377,9 @@
             const statusTerm = statusFilter?.value || '';
 
             const filtered = allParents.filter(p => {
-                const matchesSearch = p.name.toLowerCase().includes(searchTerm) || 
-                                     p.email.toLowerCase().includes(searchTerm) || 
-                                     p.phoneNumber.includes(searchTerm);
+                const matchesSearch = (p.name || '').toLowerCase().includes(searchTerm) || 
+                                     (p.email || '').toLowerCase().includes(searchTerm) || 
+                                     (p.phoneNumber || '').includes(searchTerm);
                 const matchesStatus = !statusTerm || p.status === statusTerm;
                 return matchesSearch && matchesStatus;
             });
@@ -388,23 +394,27 @@
             }
 
             tableBody.innerHTML = parents.map(p => {
-                const id = normalizeId(p._id);
+                const rawId = normalizeId(p._id);
+                const id = escapeHtml(rawId);
                 const linkedCount = p.linkedStudents ? p.linkedStudents.length : 0;
-                const studentNames = p.linkedStudents ? p.linkedStudents.map(s => s.name).join(', ') : 'None';
+                const studentNames = escapeHtml(p.linkedStudents && p.linkedStudents.length ? p.linkedStudents.map(s => s.name).join(', ') : 'None');
+                const safeName = escapeHtml(p.name || 'Unnamed Parent');
+                const initial = escapeHtml((p.name || '?').charAt(0).toUpperCase());
+                const safeStatus = escapeHtml(p.status || 'inactive');
 
                 return `
                     <tr class="hover:bg-gray-50 transition border-b border-gray-100 group">
                         <td class="px-6 py-4">
                             <div class="flex items-center">
                                 <div class="w-10 h-10 rounded-full bg-orange-100 text-orange-600 flex items-center justify-center font-bold mr-3">
-                                    ${p.name.charAt(0).toUpperCase()}
+                                    ${initial}
                                 </div>
-                                <div class="font-bold text-gray-900 group-hover:text-orange-600 transition-colors">${p.name}</div>
+                                <div class="font-bold text-gray-900 group-hover:text-orange-600 transition-colors">${safeName}</div>
                             </div>
                         </td>
                         <td class="px-6 py-4">
-                            <div class="text-sm text-gray-800 font-medium">${p.email}</div>
-                            <div class="text-xs text-gray-400">${p.phoneNumber}</div>
+                            <div class="text-sm text-gray-800 font-medium">${escapeHtml(p.email || '')}</div>
+                            <div class="text-xs text-gray-400">${escapeHtml(p.phoneNumber || 'No contact')}</div>
                         </td>
                         <td class="px-6 py-4">
                             <div class="flex items-center gap-2">
@@ -417,12 +427,12 @@
                         <td class="px-6 py-4">
                             <span class="px-2 py-1 rounded-lg text-[10px] font-black uppercase tracking-widest border
                                 ${p.status === 'active' ? 'bg-green-50 text-green-700 border-green-100' : 'bg-red-50 text-red-700 border-red-100'}">
-                                ${p.status}
+                                ${safeStatus}
                             </span>
                         </td>
                         <td class="px-6 py-4 text-right">
                             <div class="flex justify-end gap-2">
-                                <a href="/protected/admin/oversight/parent.html?id=${id}" class="w-9 h-9 flex items-center justify-center text-green-600 hover:bg-green-600 hover:text-white rounded-lg transition border border-green-50 hover:border-green-600 shadow-sm" title="View Dashboard" aria-label="View parent dashboard">
+                                <a href="/protected/admin/oversight/parent.html?id=${encodeURIComponent(rawId)}" class="w-9 h-9 flex items-center justify-center text-green-600 hover:bg-green-600 hover:text-white rounded-lg transition border border-green-50 hover:border-green-600 shadow-sm" title="View Dashboard" aria-label="View parent dashboard">
                                     <i class="fa-solid fa-chart-line"></i>
                                 </a>
                                 <button data-action="link" data-id="${id}" class="w-9 h-9 flex items-center justify-center text-blue-500 hover:bg-blue-600 hover:text-white rounded-lg transition border border-blue-50 hover:border-blue-600 shadow-sm" title="Link Students">
@@ -443,20 +453,21 @@
 
         const renderStudentList = () => {
             const term = (studentSearchInput.value || '').toLowerCase();
-            const filtered = allStudents.filter(s => s.name.toLowerCase().includes(term) || s.email.toLowerCase().includes(term));
+            const filtered = allStudents.filter(s => (s.name || '').toLowerCase().includes(term) || (s.email || '').toLowerCase().includes(term));
             
             studentListContainer.innerHTML = filtered.map(s => {
-                const sid = normalizeId(s._id);
-                const isSelected = selectedStudentIds.has(sid);
+                const rawSid = normalizeId(s._id);
+                const sid = escapeHtml(rawSid);
+                const isSelected = selectedStudentIds.has(rawSid);
                 return `
                     <div class="p-3 flex items-center justify-between hover:bg-gray-50 transition cursor-pointer group" data-student-row="${sid}">
                         <div class="flex items-center gap-3 pointer-events-none">
                             <div class="w-8 h-8 rounded-lg bg-gray-100 text-gray-500 flex items-center justify-center text-xs font-bold">
-                                ${s.name.charAt(0).toUpperCase()}
+                                ${escapeHtml((s.name || '?').charAt(0).toUpperCase())}
                             </div>
                             <div>
-                                <div class="text-sm font-bold text-gray-800">${s.name}</div>
-                                <div class="text-[10px] text-gray-400">${s.email}</div>
+                                <div class="text-sm font-bold text-gray-800">${escapeHtml(s.name || 'Unknown')}</div>
+                                <div class="text-[10px] text-gray-400">${escapeHtml(s.email || '')}</div>
                             </div>
                         </div>
                         <input type="checkbox" data-student-check="${sid}" value="${sid}" ${isSelected ? 'checked' : ''} 

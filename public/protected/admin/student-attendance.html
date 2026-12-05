@@ -63,6 +63,13 @@
         let allRecords = [];
         dateSelect.valueAsDate = new Date();
 
+        const escapeHtml = (val) => String(val ?? '')
+            .replace(/&/g, '&amp;')
+            .replace(/</g, '&lt;')
+            .replace(/>/g, '&gt;')
+            .replace(/"/g, '&quot;')
+            .replace(/'/g, '&#39;');
+
         /**
          * DATA FETCHING
          */
@@ -110,20 +117,21 @@
             logTable.innerHTML = records.map(r => {
                 const checkInTime = r.checkIn ? new Date(r.checkIn).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) : '---';
                 const checkOutTime = r.checkOut ? new Date(r.checkOut).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) : '---';
-                const teacherName = r.recordedBy?.name || 'System';
-                const className = r.class?.name || (r.course?.title ? r.course.title : 'Direct Record');
+                const teacherName = escapeHtml(r.recordedBy?.name || 'System');
+                const className = escapeHtml(r.class?.name || (r.course?.title ? r.course.title : 'Direct Record'));
+                const studentIdLabel = escapeHtml(r.student?.studentId || (r.student?._id ? String(r.student._id).slice(-6).toUpperCase() : 'N/A'));
                 
                 return `
                     <div class="flex justify-between items-center p-6 hover:bg-gray-50/50 transition group border-b border-gray-50 last:border-0">
                         <div class="flex items-center gap-5">
                             <div class="w-14 h-14 rounded-2xl bg-blue-50 text-blue-700 flex items-center justify-center font-black text-xl border border-blue-100 shadow-sm uppercase">
-                                ${(r.student?.name || '?')[0]}
+                                ${escapeHtml((r.student?.name || '?')[0])}
                             </div>
                             <div>
-                                <h4 class="font-bold text-gray-900 group-hover:text-blue-700 transition-colors">${r.student?.name || 'Unknown Student'}</h4>
+                                <h4 class="font-bold text-gray-900 group-hover:text-blue-700 transition-colors">${escapeHtml(r.student?.name || 'Unknown Student')}</h4>
                                 <div class="flex flex-col gap-0.5 mt-0.5">
                                     <div class="flex items-center gap-2">
-                                        <span class="text-[10px] bg-gray-100 text-gray-500 px-1.5 py-0.5 rounded font-mono font-bold tracking-tight">ID: ${r.student?.studentId || r.student?._id.slice(-6).toUpperCase()}</span>
+                                        <span class="text-[10px] bg-gray-100 text-gray-500 px-1.5 py-0.5 rounded font-mono font-bold tracking-tight">ID: ${studentIdLabel}</span>
                                         <span class="text-[10px] text-blue-500 font-bold uppercase tracking-widest">${className}</span>
                                     </div>
                                     <div class="text-[10px] text-gray-400">Marked by: <span class="font-semibold text-gray-500">${teacherName}</span></div>
@@ -134,15 +142,15 @@
                             <div class="text-right hidden md:block">
                                 <p class="text-[10px] text-gray-300 uppercase font-black tracking-tighter mb-1">Time Log</p>
                                 <div class="flex items-center gap-3 text-xs font-bold text-gray-600">
-                                    <span class="flex items-center gap-1.5"><i class="fa-solid fa-right-to-bracket text-green-500 text-[10px]"></i> ${checkInTime}</span>
-                                    ${r.checkOut ? `<span class="text-gray-200">|</span> <span class="flex items-center gap-1.5"><i class="fa-solid fa-right-from-bracket text-red-400 text-[10px]"></i> ${checkOutTime}</span>` : ''}
+                                    <span class="flex items-center gap-1.5"><i class="fa-solid fa-right-to-bracket text-green-500 text-[10px]"></i> ${escapeHtml(checkInTime)}</span>
+                                    ${r.checkOut ? `<span class="text-gray-200">|</span> <span class="flex items-center gap-1.5"><i class="fa-solid fa-right-from-bracket text-red-400 text-[10px]"></i> ${escapeHtml(checkOutTime)}</span>` : ''}
                                 </div>
                             </div>
                             <span class="px-4 py-1.5 rounded-xl text-[10px] font-black uppercase tracking-widest border shadow-sm
                                 ${r.status === 'present' ? 'bg-green-50 text-green-700 border-green-200' : 
                                   r.status === 'absent' ? 'bg-red-50 text-red-700 border-red-200' : 
                                   'bg-yellow-50 text-yellow-700 border-yellow-200'}">
-                                ${r.status}
+                                ${escapeHtml(r.status || 'unknown')}
                             </span>
                         </div>
                     </div>

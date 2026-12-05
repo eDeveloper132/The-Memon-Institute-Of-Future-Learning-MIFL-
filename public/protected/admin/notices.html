@@ -55,15 +55,34 @@
                 </div>
 
                 <div>
-                    <label class="block text-sm font-bold text-gray-700 mb-1">Audience</label>
-                    <select id="noticeAudience" required multiple class="w-full px-4 py-2 bg-gray-50 border border-gray-200 rounded-xl focus:ring-2 focus:ring-blue-500 focus:border-blue-500 outline-none transition h-32">
-                        <option value="all" selected>All Users</option>
-                        <option value="teachers">Teachers Only</option>
-                        <option value="parents">Parents Only</option>
-                        <option value="students">Students Only</option>
+                    <label class="block text-sm font-bold text-gray-700 mb-1">Audience Mode</label>
+                    <select id="audienceMode" class="w-full px-4 py-2 bg-gray-50 border border-gray-200 rounded-xl focus:ring-2 focus:ring-blue-500 outline-none transition">
+                        <option value="all" selected>All Users (System Broadcast)</option>
+                        <option value="roles">Specific Roles</option>
+                        <option value="class">Specific Class (Students)</option>
                     </select>
-                    <p class="text-xs text-gray-500 mt-1">Hold Ctrl (Windows) or Cmd (Mac) to select multiple.</p>
                 </div>
+
+                <div id="rolesAudienceWrap" class="hidden space-y-2 p-3 bg-gray-50 rounded-xl border border-gray-200">
+                    <p class="text-xs font-bold text-gray-600 uppercase">Select Roles</p>
+                    <div class="grid grid-cols-2 gap-2 text-sm">
+                        <label class="flex items-center gap-2"><input type="checkbox" class="role-audience-cb" value="students"> Students</label>
+                        <label class="flex items-center gap-2"><input type="checkbox" class="role-audience-cb" value="teachers"> Teachers</label>
+                        <label class="flex items-center gap-2"><input type="checkbox" class="role-audience-cb" value="parents"> Parents</label>
+                        <label class="flex items-center gap-2"><input type="checkbox" class="role-audience-cb" value="admins"> Admins</label>
+                    </div>
+                </div>
+
+                <div id="classAudienceWrap" class="hidden">
+                    <label class="block text-sm font-bold text-gray-700 mb-1">Target Class</label>
+                    <select id="noticeTargetClass" class="w-full px-4 py-2 bg-gray-50 border border-gray-200 rounded-xl focus:ring-2 focus:ring-blue-500 outline-none transition">
+                        <option value="">Select a class...</option>
+                    </select>
+                </div>
+
+                <p id="audiencePreview" class="text-xs font-bold text-blue-700 bg-blue-50 px-3 py-2 rounded-lg border border-blue-100">
+                    Target: All active portal users
+                </p>
                 
                 <div>
                     <label class="block text-sm font-bold text-gray-700 mb-1">Content</label>
@@ -88,11 +107,65 @@
 
     <script>
         let noticesList = [];
+        let classesList = [];
+
+        function escapeHtml(val) {
+            return String(val ?? '')
+                .replace(/&/g, '&amp;')
+                .replace(/</g, '&lt;')
+                .replace(/>/g, '&gt;')
+                .replace(/"/g, '&quot;')
+                .replace(/'/g, '&#39;');
+        }
 
         const modal = document.getElementById('noticeModal');
         const modalContent = modal.querySelector('div');
+        const audienceModeEl = document.getElementById('audienceMode');
+        const rolesWrap = document.getElementById('rolesAudienceWrap');
+        const classWrap = document.getElementById('classAudienceWrap');
+        const targetClassEl = document.getElementById('noticeTargetClass');
+        const audiencePreviewEl = document.getElementById('audiencePreview');
+
+        function updateAudienceUI() {
+            const mode = audienceModeEl.value;
+            rolesWrap.classList.toggle('hidden', mode !== 'roles');
+            classWrap.classList.toggle('hidden', mode !== 'class');
+            targetClassEl.required = mode === 'class';
+
+            if (mode === 'all') {
+                audiencePreviewEl.textContent = 'Target: All active portal users';
+            } else if (mode === 'roles') {
+                const selected = Array.from(document.querySelectorAll('.role-audience-cb:checked')).map(cb => cb.value);
+                audiencePreviewEl.textContent = selected.length
+                    ? `Target roles: ${selected.join(', ')}`
+                    : 'Please select at least one role';
+            } else {
+                const selectedOpt = targetClassEl.options[targetClassEl.selectedIndex];
+                audiencePreviewEl.textContent = targetClassEl.value
+                    ? `Target class students: ${selectedOpt ? selectedOpt.textContent : 'Selected Class'}`
+                    : 'Please select a target class';
+            }
+        }
+
+        audienceModeEl.addEventListener('change', updateAudienceUI);
+        targetClassEl.addEventListener('change', updateAudienceUI);
+        document.querySelectorAll('.role-audience-cb').forEach(cb => cb.addEventListener('change', updateAudienceUI));
+
+        async function fetchClassesForNotices() {
+            try {
+                const res = await fetch('/api/admin/classes');
+                if (!res.ok) return;
+                const data = await res.json();
+                classesList = data.classes || [];
+                targetClassEl.innerHTML = '<option value="">Select a class...</option>' +
+                    classesList.map(c => `<option value="${escapeHtml(c._id)}">${escapeHtml(c.name)} (${escapeHtml(c.section || '')})</option>`).join('');
+            } catch (err) {
+                console.error('Failed to load classes for notices:', err);
+            }
+        }
 
         function openModal() {
+            updateAudienceUI();
             modal.classList.remove('hidden');
             modal.classList.add('flex');
             setTimeout(() => {
@@ -108,6 +181,7 @@
                 modal.classList.add('hidden');
                 modal.classList.remove('flex');
                 document.getElementById('noticeForm').reset();
+                updateAudienceUI();
             }, 300);
         }
 
@@ -126,7 +200,7 @@
                 if (!response.ok) throw new Error('Failed to fetch notices');
                 
                 const data = await response.json();
-                noticesList = data.notices;
+                noticesList = data.notices || [];
                 renderNotices();
                 
             } catch (error) {
@@ -135,9 +209,15 @@
             }
         }
 
-        function getAudienceBadge(audienceArray) {
+        function getAudienceBadge(notice) {
+            const audienceArray = Array.isArray(notice.audience) ? notice.audience : [];
             if (audienceArray.includes('all')) return '<span class="bg-blue-100 text-blue-700 px-2.5 py-0.5 rounded-lg text-[10px] font-bold uppercase tracking-wide">All Users</span>';
-            return audienceArray.map(a => `<span class="bg-gray-100 text-gray-600 px-2 py-0.5 rounded-md text-[10px] font-bold uppercase">${a}</span>`).join(' ');
+            const badges = audienceArray.map(a => `<span class="bg-gray-100 text-gray-600 px-2 py-0.5 rounded-md text-[10px] font-bold uppercase">${escapeHtml(a)}</span>`);
+            if (notice.targetClass) {
+                const className = notice.targetClass.name || (classesList.find(c => String(c._id) === String(notice.targetClass))?.name) || 'Specific Class';
+                badges.push(`<span class="bg-indigo-100 text-indigo-700 px-2 py-0.5 rounded-md text-[10px] font-bold uppercase">Class: ${escapeHtml(className)}</span>`);
+            }
+            return badges.join(' ');
         }
 
         function getTypeIcon(type) {
@@ -174,20 +254,20 @@
                                 ${getTypeIcon(notice.type)}
                             </div>
                             <div>
-                                <h3 class="font-bold text-gray-900 leading-tight">${notice.title}</h3>
+                                <h3 class="font-bold text-gray-900 leading-tight">${escapeHtml(notice.title)}</h3>
                                 <p class="text-xs text-gray-400 mt-0.5">${new Date(notice.createdAt).toLocaleDateString()} at ${new Date(notice.createdAt).toLocaleTimeString([], {hour: '2-digit', minute:'2-digit'})}</p>
                             </div>
                         </div>
-                        <button data-delete-id="${notice._id}" class="delete-notice-btn text-gray-300 hover:text-red-500 transition opacity-0 group-hover:opacity-100" title="Delete Notice">
+                        <button data-delete-id="${escapeHtml(notice._id)}" class="delete-notice-btn text-gray-300 hover:text-red-500 transition opacity-0 group-hover:opacity-100" title="Delete Notice">
                             <i class="fa-solid fa-trash-can"></i>
                         </button>
                     </div>
                     
                     <div class="flex flex-wrap gap-1 mb-4">
-                        ${getAudienceBadge(notice.audience)}
+                        ${getAudienceBadge(notice)}
                     </div>
 
-                    <div class="text-gray-600 text-sm flex-1 whitespace-pre-wrap leading-relaxed">${notice.content}</div>
+                    <div class="text-gray-600 text-sm flex-1 whitespace-pre-wrap leading-relaxed">${escapeHtml(notice.content)}</div>
                 </div>
             `).join('');
         }
@@ -203,19 +283,36 @@
 
         document.getElementById('noticeForm').addEventListener('submit', async (e) => {
             e.preventDefault();
+
+            const mode = audienceModeEl.value;
+            let audience = ['all'];
+            let targetClass = undefined;
+
+            if (mode === 'roles') {
+                audience = Array.from(document.querySelectorAll('.role-audience-cb:checked')).map(cb => cb.value);
+                if (audience.length === 0) {
+                    window.showToast('Please select at least one role.', 'error');
+                    return;
+                }
+            } else if (mode === 'class') {
+                if (!targetClassEl.value) {
+                    window.showToast('Please select a target class.', 'error');
+                    return;
+                }
+                audience = ['students'];
+                targetClass = targetClassEl.value;
+            }
             
             const submitBtn = e.target.querySelector('button[type="submit"]');
             const originalText = submitBtn.innerText;
             submitBtn.disabled = true;
             submitBtn.innerHTML = '<i class="fa-solid fa-circle-notch fa-spin"></i> Broadcasting...';
 
-            const audienceSelect = document.getElementById('noticeAudience');
-            const audience = Array.from(audienceSelect.selectedOptions).map(opt => opt.value);
-
             const payload = {
                 title: document.getElementById('noticeTitle').value,
                 type: document.getElementById('noticeType').value,
-                audience: audience,
+                audience,
+                ...(targetClass ? { targetClass } : {}),
                 content: document.getElementById('noticeContent').value,
                 sendEmail: document.getElementById('noticeSendEmail').checked
             };
@@ -236,7 +333,7 @@
 
                 window.showToast('Notice broadcasted successfully!');
                 closeModal();
-                fetchNotices(); // Refresh list
+                fetchNotices();
 
             } catch (error) {
                 window.showToast(error.message, 'error');
@@ -250,7 +347,7 @@
             if (!confirm('Are you sure you want to delete this notice?')) return;
 
             try {
-                const response = await fetch(`/api/admin/notices/${id}`, {
+                const response = await fetch(`/api/admin/notices/${encodeURIComponent(id)}`, {
                     method: 'DELETE'
                 });
 
@@ -273,6 +370,7 @@
                     const navbar = document.querySelector('ui-navbar');
                     if (navbar) navbar.userData = data.user;
                     if(window.initSocket) window.initSocket(data.user);
+                    await fetchClassesForNotices();
                     fetchNotices();
                 } else {
                     window.location.href = '/api/auth/login';

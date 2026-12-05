@@ -6,6 +6,7 @@ import { Class } from './schemas/models/class.model.js';
 import { ChatGroup } from './schemas/models/chatGroup.model.js';
 import { NotificationService } from './services/notification.service.js';
 import { canDirectMessage, validateAttachments } from './services/messaging.service.js';
+import { getJwtSecret } from './middlewares/auth.js';
 import chalk from 'chalk';
 
 let io: Server;
@@ -44,8 +45,8 @@ export const setupSocket = (httpServer: any) => {
         },
     });
 
-    // Authenticate every Socket.IO connection via JWT cookie / auth token / Bearer header
-    io.use((socket, next) => {
+    // Authenticate every Socket.IO connection via JWT cookie / auth token / Bearer header AND live DB status/role
+    io.use(async (socket, next) => {
         try {
             const cookieToken = extractTokenFromCookie(socket.handshake.headers.cookie);
             const authToken = typeof socket.handshake.auth?.token === 'string'
@@ -61,14 +62,19 @@ export const setupSocket = (httpServer: any) => {
                 return next(new Error('Authentication required'));
             }
 
-            const decoded = jwt.verify(token, process.env.JWT_SECRET || 'secret') as { id?: string; role?: string };
-            if (!decoded?.id || !decoded?.role) {
+            const decoded = jwt.verify(token, getJwtSecret()) as { id?: string; role?: string };
+            if (!decoded?.id) {
                 return next(new Error('Invalid authentication token'));
+            }
+
+            const liveUser = await User.findById(decoded.id).select('role status');
+            if (!liveUser || liveUser.status !== 'active') {
+                return next(new Error('Account inactive or revoked'));
             }
 
             socket.data.user = {
                 id: String(decoded.id),
-                role: String(decoded.role),
+                role: String(liveUser.role),
             } satisfies SocketAuthUser;
             return next();
         } catch {

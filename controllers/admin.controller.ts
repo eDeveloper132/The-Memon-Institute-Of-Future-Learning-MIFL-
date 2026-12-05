@@ -16,8 +16,22 @@ import { NotificationService } from '../services/notification.service.js';
 import { mailService, getPortalBaseUrl } from '../services/mail.service.js';
 import { emailTemplates } from '../services/emailTemplates.js';
 import { Assignment, Submission } from '../schemas/models/assignment.model.js';
-import { Grade } from '../schemas/models/exam.model.js';
+import { Exam, Grade } from '../schemas/models/exam.model.js';
+import { Quiz, QuizAttempt } from '../schemas/models/quiz.model.js';
+import { Material } from '../schemas/models/material.model.js';
+import { ActivityTime } from '../schemas/models/activityTime.model.js';
+import { ChatGroup } from '../schemas/models/chatGroup.model.js';
+import { RoleChangeLog } from '../schemas/models/roleChangeLog.model.js';
+import { Notification } from '../schemas/models/notification.model.js';
 import chalk from 'chalk';
+
+const VALID_ATTENDANCE_STATUSES = new Set(['present', 'absent', 'late', 'excused']);
+
+function parseAdminLimit(raw: unknown, defaultLimit = 200, maxLimit = 500): number {
+    const n = parseInt(String(raw || ''), 10);
+    if (Number.isNaN(n) || n <= 0) return defaultLimit;
+    return Math.min(n, maxLimit);
+}
 
 function getRequestBaseUrl(req: Request): string {
     const protocol = String(req.headers['x-forwarded-proto'] || req.protocol);
@@ -31,13 +45,26 @@ function getRequestBaseUrl(req: Request): string {
 export const getAllUsers = async (req: Request, res: Response) => {
     try {
         const { role, populate } = req.query;
+        const limit = parseAdminLimit(req.query.limit, 250, 500);
         const query = role ? { role } : {};
 
         if (role === 'parent') {
-            const parents = await User.find({ role: 'parent' }).sort({ createdAt: -1 });
-            const parentsWithChildren = await Promise.all(parents.map(async (p) => {
-                const children = await User.find({ parent: p._id, role: 'student' }).select('name email studentId');
-                return { ...p.toObject(), linkedStudents: children };
+            const parents = await User.find({ role: 'parent' }).sort({ createdAt: -1 }).limit(limit);
+            const parentIds = parents.map((p) => p._id);
+            // Single batched query eliminates N+1 parent -> children fetches
+            const allChildren = parentIds.length > 0
+                ? await User.find({ parent: { $in: parentIds }, role: 'student' }).select('name email studentId parent')
+                : [];
+            const childrenByParent = new Map<string, any[]>();
+            allChildren.forEach((child: any) => {
+                const pid = String(child.parent);
+                const list = childrenByParent.get(pid) || [];
+                list.push(child);
+                childrenByParent.set(pid, list);
+            });
+            const parentsWithChildren = parents.map((p) => ({
+                ...p.toObject(),
+                linkedStudents: childrenByParent.get(String(p._id)) || [],
             }));
             return res.status(200).json({ users: parentsWithChildren });
         }
@@ -54,7 +81,7 @@ export const getAllUsers = async (req: Request, res: Response) => {
             usersQuery = usersQuery.populate('department', 'name code');
         }
 
-        const users = await usersQuery.sort({ createdAt: -1 });
+        const users = await usersQuery.sort({ createdAt: -1 }).limit(limit);
         res.status(200).json({ users });
     } catch (error) {
         res.status(500).json({ message: 'Internal server error' });
@@ -163,11 +190,151 @@ export const updateUser = async (req: Request, res: Response) => {
     }
 };
 
-export const deleteUser = async (req: Request, res: Response) => {
+export const deleteUser = async (req: any, res: Response) => {
     try {
-        const { id } = req.params;
-        await User.findByIdAndDelete(id);
-        res.status(200).json({ message: 'User deleted successfully' });
+        const userId = String(req.params.id || '');
+        if (!mongoose.Types.ObjectId.isValid(userId)) {
+            return res.status(400).json({ message: 'Invalid user ID' });
+        }
+        if (userId === String(req.user?.id)) {
+            return res.status(400).json({ message: 'You cannot delete your own active administrator account' });
+        }
+
+        const session = await mongoose.startSession();
+        session.startTransaction();
+        let committed = false;
+
+        try {
+            const user = await User.findById(userId).session(session);
+            if (!user) {
+                await session.abortTransaction();
+                return res.status(404).json({ message: 'User not found' });
+            }
+
+            // Check ALL direct User references inside the transaction to prevent check-then-delete races
+            const [
+                hasAttendance,
+                hasFees,
+                hasGrades,
+                hasAssignments,
+                hasSubmissions,
+                hasQuizzes,
+                hasQuizAttempts,
+                hasMaterials,
+                hasActivityTime,
+                hasEnrollmentHistoryOrAction,
+                hasClasses,
+                hasCourses,
+                hasDepartmentHod,
+                hasNotices,
+                hasChatGroupCreated,
+                hasMessages,
+                hasRoleChangeLogs,
+            ] = await Promise.all([
+                Attendance.exists({ $or: [{ student: userId }, { recordedBy: userId }] }).session(session),
+                Fee.exists({ student: userId }).session(session),
+                Grade.exists({ $or: [{ student: userId }, { gradedBy: userId }] }).session(session),
+                Assignment.exists({ teacher: userId }).session(session),
+                Submission.exists({ $or: [{ student: userId }, { gradedBy: userId }] }).session(session),
+                Quiz.exists({ teacher: userId }).session(session),
+                QuizAttempt.exists({ student: userId }).session(session),
+                Material.exists({ teacher: userId }).session(session),
+                ActivityTime.exists({ $or: [{ student: userId }, { teacher: userId }] }).session(session),
+                EnrollmentRequest.exists({
+                    $or: [
+                        { student: userId, status: { $ne: 'pending' } },
+                        { processedBy: userId },
+                    ],
+                }).session(session),
+                Class.exists({ classTeacher: userId }).session(session),
+                Course.exists({ teacher: userId }).session(session),
+                Department.exists({ headOfDepartment: userId }).session(session),
+                Notice.exists({ author: userId }).session(session),
+                ChatGroup.exists({ creator: userId }).session(session),
+                Message.exists({ $or: [{ sender: userId }, { receiver: userId }] }).session(session),
+                RoleChangeLog.exists({ $or: [{ user: userId }, { changedBy: userId }] }).session(session),
+            ]);
+
+            const hasHistoricalReferences = Boolean(
+                hasAttendance ||
+                hasFees ||
+                hasGrades ||
+                hasAssignments ||
+                hasSubmissions ||
+                hasQuizzes ||
+                hasQuizAttempts ||
+                hasMaterials ||
+                hasActivityTime ||
+                hasEnrollmentHistoryOrAction ||
+                hasClasses ||
+                hasCourses ||
+                hasDepartmentHod ||
+                hasNotices ||
+                hasChatGroupCreated ||
+                hasMessages ||
+                hasRoleChangeLogs
+            );
+
+            // Step 1: Clean up active roster, group membership, pending enrollment & parent links sequentially before archive/delete
+            await Class.updateMany(
+                { $or: [{ students: userId }, { 'batches.students': userId }] },
+                { $pull: { students: userId, 'batches.$[].students': userId } },
+                { session }
+            );
+            await Course.updateMany(
+                { $or: [{ enrolledStudents: userId }, { 'batches.students': userId }] },
+                { $pull: { enrolledStudents: userId, 'batches.$[].students': userId } },
+                { session }
+            );
+            await ChatGroup.updateMany(
+                { members: userId },
+                { $pull: { members: userId } },
+                { session }
+            );
+            await EnrollmentRequest.updateMany(
+                { student: userId, status: 'pending' },
+                { $set: { status: 'cancelled' } },
+                { session }
+            );
+            if (user.role === 'parent') {
+                await User.updateMany(
+                    { parent: userId },
+                    { $unset: { parent: '', parentName: '', parentContact: '' } },
+                    { session }
+                );
+            }
+
+            if (hasHistoricalReferences) {
+                // Preserve audit/academic/financial integrity by archiving (deactivating) instead of hard deleting
+                await User.findByIdAndUpdate(
+                    userId,
+                    { $set: { status: 'inactive' }, $unset: { currentClass: '' } },
+                    { session }
+                );
+                await session.commitTransaction();
+                committed = true;
+                return res.status(200).json({
+                    message: 'User archived (deactivated) to preserve connected academic, audit, messaging, teaching, or financial records',
+                    archived: true,
+                });
+            }
+
+            // Step 2: Clean ephemeral notifications and read-receipt pointers BEFORE hard-deleting the user
+            await Notification.deleteMany({ recipient: userId }, { session });
+            await Message.updateMany({ readBy: userId }, { $pull: { readBy: userId } }, { session });
+            await User.findByIdAndDelete(userId, { session });
+
+            await session.commitTransaction();
+            committed = true;
+            res.status(200).json({ message: 'User deleted successfully', archived: false });
+        } catch (txErr) {
+            if (!committed) {
+                await session.abortTransaction();
+            }
+            throw txErr;
+        } finally {
+            session.endSession();
+        }
     } catch (error) {
         res.status(500).json({ message: 'Internal server error' });
     }
@@ -179,7 +346,11 @@ export const deleteUser = async (req: Request, res: Response) => {
 export const crudNotices = {
     getAll: async (req: Request, res: Response) => {
         try {
-            const notices = await Notice.find().sort({ isPinned: -1, createdAt: -1 });
+            const limit = parseAdminLimit(req.query.limit, 200, 500);
+            const notices = await Notice.find()
+                .populate('targetClass', 'name')
+                .sort({ isPinned: -1, createdAt: -1 })
+                .limit(limit);
             res.status(200).json({ notices });
         } catch (error) {
             res.status(500).json({ message: 'Internal server error' });
@@ -187,11 +358,39 @@ export const crudNotices = {
     },
     create: async (req: any, res: Response) => {
         try {
-            const { sendEmail = true, ...noticePayload } = req.body;
-            const notice = await Notice.create({
-                ...noticePayload,
-                author: req.user.id
-            });
+            const { sendEmail = true, title, content, audience, targetClass, type, expiryDate, isPinned } = req.body || {};
+
+            if (!title || typeof title !== 'string' || !title.trim()) {
+                return res.status(400).json({ message: 'Notice title is required' });
+            }
+            if (!content || typeof content !== 'string' || !content.trim()) {
+                return res.status(400).json({ message: 'Notice content is required' });
+            }
+
+            const rawAudience: string[] = Array.isArray(audience) && audience.length > 0
+                ? audience.map((a) => String(a))
+                : ['all'];
+            if (rawAudience.includes('all') && rawAudience.length > 1) {
+                return res.status(400).json({
+                    message: 'Audience "all" cannot be combined with specific role selections',
+                });
+            }
+            if (targetClass && !mongoose.Types.ObjectId.isValid(String(targetClass))) {
+                return res.status(400).json({ message: 'Invalid targetClass ID' });
+            }
+
+            const createData: Record<string, unknown> = {
+                title: title.trim(),
+                content: content.trim(),
+                audience: rawAudience,
+                type: type || 'admin',
+                isPinned: Boolean(isPinned),
+                author: req.user.id,
+            };
+            if (targetClass) createData.targetClass = targetClass;
+            if (expiryDate) createData.expiryDate = expiryDate;
+
+            const notice: any = await Notice.create(createData);
 
             // Populate author for notification metadata
             const populatedNotice = await Notice.findById(notice._id).populate('author', 'name');
@@ -294,10 +493,12 @@ export const crudNotices = {
 
 export const crudClasses = {
     getAll: async (req: Request, res: Response) => {
+        const limit = parseAdminLimit(req.query.limit, 200, 500);
         const classes = await Class.find()
             .populate('classTeacher', 'name')
             .populate('batches.students', 'name email')
-            .sort({ gradeLevel: 1 });
+            .sort({ gradeLevel: 1 })
+            .limit(limit);
         res.status(200).json({ classes });
     },
     create: async (req: Request, res: Response) => {
@@ -320,80 +521,234 @@ export const crudClasses = {
         res.status(201).json({ message: 'Class created', class: newClass });
     },
     update: async (req: Request, res: Response) => {
-        const oldClass = await Class.findById(req.params.id).select('classTeacher name');
-        const updatedClass = await Class.findByIdAndUpdate(req.params.id, req.body, { new: true });
-        
-        if (!updatedClass) return res.status(404).json({ message: 'Class not found' });
-
-        if (
-            updatedClass.classTeacher &&
-            String(oldClass?.classTeacher || '') !== String(updatedClass.classTeacher)
-        ) {
-            try {
-                const baseUrl = getRequestBaseUrl(req);
-                await NotificationService.send({
-                    recipient: updatedClass.classTeacher as any,
-                    type: 'ACADEMIC',
-                    title: 'Assigned as Class Teacher',
-                    content: `You have been assigned as the class teacher for ${updatedClass.name}.`,
-                    data: { title: updatedClass.name, className: updatedClass.name, baseUrl },
-                    priority: 'high',
-                });
-            } catch (err) {
-                console.error('[Admin] Class teacher update notification error:', err);
+        try {
+            const { id } = req.params;
+            if (!mongoose.Types.ObjectId.isValid(String(id))) {
+                return res.status(400).json({ message: 'Invalid class ID' });
             }
-        }
 
-        // Extract all students who SHOULD be in this class
-        const studentIds = new Set<string>();
-        
-        // From flat students array
-        if (req.body.students) {
-            req.body.students.forEach((sid: any) => studentIds.add(String(sid)));
-        }
+            const oldClass = await Class.findById(id).select('classTeacher name students batches');
+            if (!oldClass) return res.status(404).json({ message: 'Class not found' });
 
-        // From batches array
-        if (req.body.batches) {
-            req.body.batches.forEach((batch: any) => {
-                batch.students?.forEach((sid: any) => {
-                    const idStr = sid._id || sid;
+            const hasStudentsField = Object.prototype.hasOwnProperty.call(req.body || {}, 'students');
+            const hasBatchesField = Object.prototype.hasOwnProperty.call(req.body || {}, 'batches');
+            const hasRosterUpdate = hasStudentsField || hasBatchesField;
+
+            // Allowlist mutable fields and validate non-negative numeric values
+            const allowedFields = [
+                'name', 'gradeLevel', 'section', 'roomNumber', 'capacity',
+                'classTeacher', 'academicYear', 'enrollmentFee', 'monthlyFee',
+            ] as const;
+            const updatePayload: Record<string, unknown> = {};
+            for (const field of allowedFields) {
+                if (Object.prototype.hasOwnProperty.call(req.body || {}, field)) {
+                    updatePayload[field] = req.body[field];
+                }
+            }
+            for (const numField of ['capacity', 'enrollmentFee', 'monthlyFee'] as const) {
+                if (updatePayload[numField] !== undefined && updatePayload[numField] !== null && updatePayload[numField] !== '') {
+                    const numVal = Number(updatePayload[numField]);
+                    if (!Number.isFinite(numVal) || numVal < 0) {
+                        return res.status(400).json({ message: `${numField} must be a non-negative number` });
+                    }
+                    updatePayload[numField] = numVal;
+                }
+            }
+
+            // Build canonical roster ONLY when roster fields were explicitly submitted (never wipe on metadata PATCH!)
+            let finalStudentIds: string[] = [];
+            if (hasRosterUpdate) {
+                const studentIds = new Set<string>();
+                const nextStudents = hasStudentsField
+                    ? (Array.isArray(req.body.students) ? req.body.students : [])
+                    : (oldClass.students || []);
+                const nextBatches = hasBatchesField
+                    ? (Array.isArray(req.body.batches) ? req.body.batches : [])
+                    : (oldClass.batches || []);
+
+                nextStudents.forEach((sid: any) => {
+                    const idStr = sid?._id || sid;
                     if (idStr) studentIds.add(String(idStr));
                 });
-            });
+                nextBatches.forEach((batch: any) => {
+                    batch?.students?.forEach((sid: any) => {
+                        const idStr = sid?._id || sid;
+                        if (idStr) studentIds.add(String(idStr));
+                    });
+                });
+
+                finalStudentIds = Array.from(studentIds);
+                updatePayload.students = finalStudentIds;
+                if (hasBatchesField) updatePayload.batches = nextBatches;
+            }
+
+            let updatedClass: any;
+            if (hasRosterUpdate) {
+                const session = await mongoose.startSession();
+                session.startTransaction();
+                let committed = false;
+                try {
+                    // Enforce one-active-class invariant: pull newly assigned students out of any OTHER class rosters first
+                    if (finalStudentIds.length > 0) {
+                        await Class.updateMany(
+                            { _id: { $ne: String(id) } },
+                            { $pull: { students: { $in: finalStudentIds }, 'batches.$[].students': { $in: finalStudentIds } } },
+                            { session }
+                        );
+                    }
+
+                    updatedClass = await Class.findByIdAndUpdate(
+                        id,
+                        { $set: updatePayload },
+                        { new: true, runValidators: true, session }
+                    );
+                    if (!updatedClass) {
+                        await session.abortTransaction();
+                        return res.status(404).json({ message: 'Class not found' });
+                    }
+
+                    // Unset currentClass for students removed from this class
+                    await User.updateMany(
+                        { currentClass: updatedClass._id, _id: { $nin: finalStudentIds } },
+                        { $unset: { currentClass: '' } },
+                        { session }
+                    );
+
+                    // Set currentClass for students currently in this class
+                    if (finalStudentIds.length > 0) {
+                        await User.updateMany(
+                            { _id: { $in: finalStudentIds } },
+                            { $set: { currentClass: updatedClass._id } },
+                            { session }
+                        );
+                    }
+
+                    await session.commitTransaction();
+                    committed = true;
+                } catch (txErr) {
+                    if (!committed) {
+                        await session.abortTransaction();
+                    }
+                    throw txErr;
+                } finally {
+                    session.endSession();
+                }
+            } else {
+                updatedClass = await Class.findByIdAndUpdate(id, { $set: updatePayload }, { new: true, runValidators: true });
+                if (!updatedClass) return res.status(404).json({ message: 'Class not found' });
+            }
+
+            if (
+                updatedClass.classTeacher &&
+                String(oldClass.classTeacher || '') !== String(updatedClass.classTeacher)
+            ) {
+                try {
+                    const baseUrl = getRequestBaseUrl(req);
+                    await NotificationService.send({
+                        recipient: updatedClass.classTeacher as any,
+                        type: 'ACADEMIC',
+                        title: 'Assigned as Class Teacher',
+                        content: `You have been assigned as the class teacher for ${updatedClass.name}.`,
+                        data: { title: updatedClass.name, className: updatedClass.name, baseUrl },
+                        priority: 'high',
+                    });
+                } catch (err) {
+                    console.error('[Admin] Class teacher update notification error:', err);
+                }
+            }
+
+            res.status(200).json({ message: 'Class updated', class: updatedClass });
+        } catch (error) {
+            console.error('[Admin] Update class error:', error);
+            res.status(500).json({ message: 'Internal server error' });
         }
-
-        const finalStudentIds = Array.from(studentIds);
-
-        // 1. Unset currentClass for students who were in this class but are no longer listed
-        await User.updateMany(
-            { currentClass: updatedClass._id, _id: { $nin: finalStudentIds } },
-            { $unset: { currentClass: "" } }
-        );
-
-        // 2. Set currentClass for students who are now in this class
-        if (finalStudentIds.length > 0) {
-            await User.updateMany(
-                { _id: { $in: finalStudentIds } },
-                { currentClass: updatedClass._id }
-            );
-        }
-
-        res.status(200).json({ message: 'Class updated', class: updatedClass });
     },
     delete: async (req: Request, res: Response) => {
-        const { id } = req.params;
-        await User.updateMany({ currentClass: id as string }, { $unset: { currentClass: "" } });
-        await Class.findByIdAndDelete(id);
-        res.status(200).json({ message: 'Class deleted' });
+        try {
+            const id = String(req.params.id || '');
+            if (!mongoose.Types.ObjectId.isValid(id)) {
+                return res.status(400).json({ message: 'Invalid class ID' });
+            }
+            const session = await mongoose.startSession();
+            session.startTransaction();
+            let committed = false;
+
+            try {
+                const existing = await Class.findById(id).select('_id name').session(session);
+                if (!existing) {
+                    await session.abortTransaction();
+                    return res.status(404).json({ message: 'Class not found' });
+                }
+
+                const [
+                    hasAttendance,
+                    hasAssignments,
+                    hasExams,
+                    hasMaterials,
+                    hasActivityTime,
+                    hasEnrollmentHistory,
+                    hasNotices,
+                    hasChatGroups,
+                ] = await Promise.all([
+                    Attendance.exists({ class: id }).session(session),
+                    Assignment.exists({ class: id }).session(session),
+                    Exam.exists({ class: id }).session(session),
+                    Material.exists({ class: id }).session(session),
+                    ActivityTime.exists({ targetType: 'class', targetId: id }).session(session),
+                    EnrollmentRequest.exists({ targetType: 'Class', targetId: id, status: { $ne: 'pending' } }).session(session),
+                    Notice.exists({ targetClass: id }).session(session),
+                    ChatGroup.exists({ 'classBatch.classId': id }).session(session),
+                ]);
+                if (
+                    hasAttendance ||
+                    hasAssignments ||
+                    hasExams ||
+                    hasMaterials ||
+                    hasActivityTime ||
+                    hasEnrollmentHistory ||
+                    hasNotices ||
+                    hasChatGroups
+                ) {
+                    await session.abortTransaction();
+                    return res.status(409).json({
+                        message: `Cannot delete class "${existing.name}" because linked attendance, assignments, exams, materials, activity logs, notices, chat groups, or enrollment history exist. Reassign or archive records first.`,
+                    });
+                }
+
+                // Clean dependent references BEFORE deleting the class document
+                await User.updateMany({ currentClass: id }, { $unset: { currentClass: '' } }, { session });
+                await EnrollmentRequest.updateMany(
+                    { targetType: 'Class', targetId: id, status: 'pending' },
+                    { $set: { status: 'cancelled' } },
+                    { session }
+                );
+                await Class.findByIdAndDelete(id, { session });
+
+                await session.commitTransaction();
+                committed = true;
+                res.status(200).json({ message: 'Class deleted' });
+            } catch (txErr) {
+                if (!committed) {
+                    await session.abortTransaction();
+                }
+                throw txErr;
+            } finally {
+                session.endSession();
+            }
+        } catch (error) {
+            res.status(500).json({ message: 'Internal server error' });
+        }
     }
 };
 
 export const crudCourses = {
     getAll: async (req: Request, res: Response) => {
+        const limit = parseAdminLimit(req.query.limit, 200, 500);
         const courses = await Course.find()
             .populate('teacher', 'name')
             .populate('department', 'name')
-            .populate('batches.students', 'name email');
+            .populate('batches.students', 'name email')
+            .limit(limit);
         res.status(200).json({ courses });
     },
     create: async (req: Request, res: Response) => {
@@ -416,28 +771,112 @@ export const crudCourses = {
         res.status(201).json({ message: 'Course created', course });
     },
     update: async (req: Request, res: Response) => {
-        const oldCourse = await Course.findById(req.params.id).select('teacher title');
-        const updated = await Course.findByIdAndUpdate(req.params.id, req.body, { new: true });
-        if (updated?.teacher && String(oldCourse?.teacher || '') !== String(updated.teacher)) {
-            try {
-                const baseUrl = getRequestBaseUrl(req);
-                await NotificationService.send({
-                    recipient: updated.teacher as any,
-                    type: 'ACADEMIC',
-                    title: 'Assigned as Course Instructor',
-                    content: `You have been assigned to teach the course "${updated.title}".`,
-                    data: { title: updated.title, course: updated.title, baseUrl },
-                    priority: 'high',
-                });
-            } catch (err) {
-                console.error('[Admin] Course teacher update notification error:', err);
+        try {
+            const { id } = req.params;
+            if (!mongoose.Types.ObjectId.isValid(String(id))) {
+                return res.status(400).json({ message: 'Invalid course ID' });
             }
+            const oldCourse = await Course.findById(id).select('teacher title');
+            if (!oldCourse) return res.status(404).json({ message: 'Course not found' });
+
+            const allowedFields = [
+                'title', 'code', 'description', 'credits', 'department',
+                'teacher', 'enrollmentFee', 'monthlyFee', 'enrolledStudents', 'batches',
+            ] as const;
+            const updatePayload: Record<string, unknown> = {};
+            for (const field of allowedFields) {
+                if (Object.prototype.hasOwnProperty.call(req.body || {}, field)) {
+                    updatePayload[field] = req.body[field];
+                }
+            }
+            for (const numField of ['credits', 'enrollmentFee', 'monthlyFee'] as const) {
+                if (updatePayload[numField] !== undefined && updatePayload[numField] !== null && updatePayload[numField] !== '') {
+                    const numVal = Number(updatePayload[numField]);
+                    if (!Number.isFinite(numVal) || numVal < 0) {
+                        return res.status(400).json({ message: `${numField} must be a non-negative number` });
+                    }
+                    updatePayload[numField] = numVal;
+                }
+            }
+
+            const updated = await Course.findByIdAndUpdate(id, { $set: updatePayload }, { new: true, runValidators: true });
+            if (!updated) return res.status(404).json({ message: 'Course not found' });
+
+            if (updated.teacher && String(oldCourse.teacher || '') !== String(updated.teacher)) {
+                try {
+                    const baseUrl = getRequestBaseUrl(req);
+                    await NotificationService.send({
+                        recipient: updated.teacher as any,
+                        type: 'ACADEMIC',
+                        title: 'Assigned as Course Instructor',
+                        content: `You have been assigned to teach the course "${updated.title}".`,
+                        data: { title: updated.title, course: updated.title, baseUrl },
+                        priority: 'high',
+                    });
+                } catch (err) {
+                    console.error('[Admin] Course teacher update notification error:', err);
+                }
+            }
+            res.status(200).json({ message: 'Course updated', course: updated });
+        } catch (error) {
+            res.status(500).json({ message: 'Internal server error' });
         }
-        res.status(200).json({ message: 'Course updated', course: updated });
     },
     delete: async (req: Request, res: Response) => {
-        await Course.findByIdAndDelete(req.params.id);
-        res.status(200).json({ message: 'Course deleted' });
+        try {
+            const id = String(req.params.id || '');
+            if (!mongoose.Types.ObjectId.isValid(id)) {
+                return res.status(400).json({ message: 'Invalid course ID' });
+            }
+            const session = await mongoose.startSession();
+            session.startTransaction();
+            let committed = false;
+
+            try {
+                const existing = await Course.findById(id).select('_id title').session(session);
+                if (!existing) {
+                    await session.abortTransaction();
+                    return res.status(404).json({ message: 'Course not found' });
+                }
+
+                const [hasAttendance, hasAssignments, hasExams, hasQuizzes, hasMaterials, hasActivityTime, hasEnrollmentHistory] = await Promise.all([
+                    Attendance.exists({ course: id }).session(session),
+                    Assignment.exists({ course: id }).session(session),
+                    Exam.exists({ course: id }).session(session),
+                    Quiz.exists({ course: id }).session(session),
+                    Material.exists({ course: id }).session(session),
+                    ActivityTime.exists({ targetType: 'course', targetId: id }).session(session),
+                    EnrollmentRequest.exists({ targetType: 'Course', targetId: id, status: { $ne: 'pending' } }).session(session),
+                ]);
+                if (hasAttendance || hasAssignments || hasExams || hasQuizzes || hasMaterials || hasActivityTime || hasEnrollmentHistory) {
+                    await session.abortTransaction();
+                    return res.status(409).json({
+                        message: `Cannot delete course "${existing.title}" because linked attendance, assignments, quizzes, exams, materials, activity logs, or enrollment history exist.`,
+                    });
+                }
+
+                // Clean pending enrollment requests BEFORE deleting the course document
+                await EnrollmentRequest.updateMany(
+                    { targetType: 'Course', targetId: id, status: 'pending' },
+                    { $set: { status: 'cancelled' } },
+                    { session }
+                );
+                await Course.findByIdAndDelete(id, { session });
+
+                await session.commitTransaction();
+                committed = true;
+                res.status(200).json({ message: 'Course deleted' });
+            } catch (txErr) {
+                if (!committed) {
+                    await session.abortTransaction();
+                }
+                throw txErr;
+            } finally {
+                session.endSession();
+            }
+        } catch (error) {
+            res.status(500).json({ message: 'Internal server error' });
+        }
     }
 };
 
@@ -462,7 +901,8 @@ export const updateCourseBatches = async (req: Request, res: Response) => {
 export const crudDepartments = {
     getAll: async (req: Request, res: Response) => {
         try {
-            const departments = await Department.find().populate('headOfDepartment', 'name').sort({ name: 1 });
+            const limit = parseAdminLimit(req.query.limit, 200, 500);
+            const departments = await Department.find().populate('headOfDepartment', 'name').sort({ name: 1 }).limit(limit);
             res.status(200).json({ departments });
         } catch (error) {
             res.status(500).json({ message: 'Internal server error' });
@@ -549,44 +989,101 @@ export const crudDepartments = {
  */
 export const updateClassBatches = async (req: Request, res: Response) => {
     try {
-        const { id } = req.params;
+        const id = String(req.params.id || '');
+        if (!mongoose.Types.ObjectId.isValid(id)) {
+            return res.status(400).json({ message: 'Invalid class ID' });
+        }
         const { batches } = req.body;
-        const updatedClass = await Class.findByIdAndUpdate(id, { batches }, { new: true })
-            .populate('classTeacher', 'name')
-            .populate('batches.students', 'name email');
-        
-        console.log(chalk.blue('[Admin Controller] updateClassBatches:'), { classId: id, batches });
-        
-        if (!updatedClass) return res.status(404).json({ message: 'Class not found' });
+        if (!Array.isArray(batches)) {
+            return res.status(400).json({ message: 'Batches must be an array' });
+        }
 
-        // Extract all students who SHOULD be in this class via batches
-        const studentIds = new Set<string>();
-        batches.forEach((batch: any) => {
-            batch.students?.forEach((sid: any) => {
-                const idStr = sid._id || sid;
-                if (idStr) studentIds.add(String(idStr));
+        const existingClass = await Class.findById(id).select('students batches');
+        if (!existingClass) return res.status(404).json({ message: 'Class not found' });
+
+        // Converge flat students list and batch students into one canonical membership set
+        // Preserve unbatched students while honoring explicit removals from previous batches.
+        const previouslyBatchedIds = new Set<string>();
+        (existingClass.batches || []).forEach((batch: any) => {
+            (batch?.students || []).forEach((sid: any) => {
+                const idStr = sid?._id || sid;
+                if (idStr) previouslyBatchedIds.add(String(idStr));
             });
         });
 
-        // Also include students in the flat list to be safe
-        if (updatedClass.students) {
-            updatedClass.students.forEach(sid => studentIds.add(String(sid)));
+        const nextBatchedIds = new Set<string>();
+        batches.forEach((batch: any) => {
+            batch?.students?.forEach((sid: any) => {
+                const idStr = sid?._id || sid;
+                if (idStr) nextBatchedIds.add(String(idStr));
+            });
+        });
+
+        const studentIds = new Set<string>(nextBatchedIds);
+        if (existingClass.students) {
+            existingClass.students.forEach((sid) => {
+                const sStr = String(sid);
+                if (!previouslyBatchedIds.has(sStr)) {
+                    studentIds.add(sStr);
+                }
+            });
         }
 
         const finalStudentIds = Array.from(studentIds);
 
-        // 1. Unset currentClass for students who are no longer in any part of this class
-        await User.updateMany(
-            { currentClass: updatedClass._id, _id: { $nin: finalStudentIds } },
-            { $unset: { currentClass: "" } }
-        );
+        const session = await mongoose.startSession();
+        session.startTransaction();
+        let committed = false;
+        let updatedClass: any;
 
-        // 2. Set currentClass for students who are in this class
-        if (finalStudentIds.length > 0) {
+        try {
+            // Enforce one-active-class invariant: pull moved students out of any OTHER class rosters first
+            if (finalStudentIds.length > 0) {
+                await Class.updateMany(
+                    { _id: { $ne: id } },
+                    { $pull: { students: { $in: finalStudentIds }, 'batches.$[].students': { $in: finalStudentIds } } },
+                    { session }
+                );
+            }
+
+            updatedClass = await Class.findByIdAndUpdate(
+                id,
+                { $set: { batches, students: finalStudentIds } },
+                { new: true, runValidators: true, session }
+            )
+                .populate('classTeacher', 'name')
+                .populate('batches.students', 'name email');
+
+            if (!updatedClass) {
+                await session.abortTransaction();
+                return res.status(404).json({ message: 'Class not found' });
+            }
+
+            // 1. Unset currentClass for students who are no longer in any part of this class
             await User.updateMany(
-                { _id: { $in: finalStudentIds } },
-                { currentClass: updatedClass._id }
+                { currentClass: updatedClass._id, _id: { $nin: finalStudentIds } },
+                { $unset: { currentClass: '' } },
+                { session }
             );
+
+            // 2. Set currentClass for students who are in this class
+            if (finalStudentIds.length > 0) {
+                await User.updateMany(
+                    { _id: { $in: finalStudentIds } },
+                    { $set: { currentClass: updatedClass._id } },
+                    { session }
+                );
+            }
+
+            await session.commitTransaction();
+            committed = true;
+        } catch (txErr) {
+            if (!committed) {
+                await session.abortTransaction();
+            }
+            throw txErr;
+        } finally {
+            session.endSession();
         }
 
         res.status(200).json({ message: 'Batches updated', class: updatedClass });
@@ -599,11 +1096,12 @@ export const updateClassBatches = async (req: Request, res: Response) => {
 export const getSystemAttendance = async (req: Request, res: Response) => {
     try {
         const { role, date } = req.query;
+        const limit = parseAdminLimit(req.query.limit, 250, 500);
         const queryDate = date ? new Date(date as string) : new Date();
         queryDate.setHours(0, 0, 0, 0);
 
         // Find users of specific role
-        const users = await User.find(role ? { role: role as any } : {});
+        const users = await User.find(role ? { role: role as any } : {}).select('_id');
         const userIds = users.map(u => u._id);
 
         const records = await Attendance.find({
@@ -616,7 +1114,8 @@ export const getSystemAttendance = async (req: Request, res: Response) => {
         .populate('student', 'name role email studentId')
         .populate('class', 'name')
         .populate('course', 'title')
-        .populate('recordedBy', 'name');
+        .populate('recordedBy', 'name')
+        .limit(limit);
 
         res.status(200).json({ records });
     } catch (error) {
@@ -626,30 +1125,158 @@ export const getSystemAttendance = async (req: Request, res: Response) => {
 
 export const manualRecordAttendance = async (req: Request, res: Response) => {
     try {
-        const { userId, status, checkIn, checkOut, remarks } = req.body;
-        
-        const attendanceData: any = {
-            student: userId,
-            status,
-            checkIn: checkIn ? new Date(checkIn) : new Date(),
-            date: checkIn ? new Date(new Date(checkIn).setHours(0,0,0,0)) : new Date(new Date().setHours(0,0,0,0)),
-            remarks,
-            recordedBy: (req as any).user.id
-        };
+        const { userId, status, checkIn, checkOut, remarks, classId, courseId, batchId, date } = req.body || {};
 
-        if (checkOut) {
-            attendanceData.checkOut = new Date(checkOut);
+        if (!mongoose.Types.ObjectId.isValid(String(userId))) {
+            return res.status(400).json({ message: 'Valid userId is required' });
         }
-        
-        const record = await Attendance.create(attendanceData);
+        if (!status || !VALID_ATTENDANCE_STATUSES.has(String(status))) {
+            return res.status(400).json({ message: 'Valid attendance status (present, absent, late, excused) is required' });
+        }
+        if (classId && !mongoose.Types.ObjectId.isValid(String(classId))) {
+            return res.status(400).json({ message: 'Invalid classId' });
+        }
+        if (courseId && !mongoose.Types.ObjectId.isValid(String(courseId))) {
+            return res.status(400).json({ message: 'Invalid courseId' });
+        }
+        if (batchId && !mongoose.Types.ObjectId.isValid(String(batchId))) {
+            return res.status(400).json({ message: 'Invalid batchId' });
+        }
+
+        if (batchId && !classId && !courseId) {
+            return res.status(400).json({ message: 'batchId requires either classId or courseId' });
+        }
+
+        const targetUser = await User.findById(userId).select('name parent role currentClass');
+        if (!targetUser) {
+            return res.status(404).json({ message: 'User not found' });
+        }
+        if (targetUser.role !== 'student' && targetUser.role !== 'teacher') {
+            return res.status(400).json({
+                message: `Attendance can only be recorded for students or teachers (received role: ${targetUser.role})`,
+            });
+        }
+
+        const normalizedUserId = String(userId);
+
+        // Validate class/course existence, user membership/assignment, and batch ownership/membership when supplied
+        if (classId) {
+            const cls = await Class.findById(classId).select('classTeacher students batches');
+            if (!cls) return res.status(404).json({ message: 'Class not found' });
+
+            if (targetUser.role === 'student') {
+                const classMemberIds = new Set<string>();
+                cls.students?.forEach((sid: any) => classMemberIds.add(String(sid)));
+                cls.batches?.forEach((b: any) => b.students?.forEach((sid: any) => classMemberIds.add(String(sid))));
+                const isMember =
+                    classMemberIds.has(normalizedUserId) ||
+                    (targetUser.currentClass && String(targetUser.currentClass) === String(classId));
+                if (!isMember) {
+                    return res.status(400).json({ message: 'Student is not enrolled in the specified class' });
+                }
+            } else if (String(cls.classTeacher || '') !== normalizedUserId) {
+                return res.status(400).json({ message: 'Teacher is not assigned to the specified class' });
+            }
+
+            if (batchId) {
+                const matchedBatch = (cls.batches || []).find((b: any) => String(b._id) === String(batchId));
+                if (!matchedBatch) {
+                    return res.status(400).json({ message: 'Specified batch does not belong to the selected class' });
+                }
+                if (targetUser.role === 'student') {
+                    const inBatch = (matchedBatch.students || []).some((sid: any) => String(sid) === normalizedUserId);
+                    if (!inBatch) {
+                        return res.status(400).json({ message: 'Student is not a member of the specified class batch' });
+                    }
+                }
+            }
+        }
+
+        if (courseId) {
+            const crs = await Course.findById(courseId).select('teacher enrolledStudents batches');
+            if (!crs) return res.status(404).json({ message: 'Course not found' });
+
+            if (targetUser.role === 'student') {
+                const courseMemberIds = new Set<string>();
+                crs.enrolledStudents?.forEach((sid: any) => courseMemberIds.add(String(sid)));
+                crs.batches?.forEach((b: any) => b.students?.forEach((sid: any) => courseMemberIds.add(String(sid))));
+                if (!courseMemberIds.has(normalizedUserId)) {
+                    return res.status(400).json({ message: 'Student is not enrolled in the specified course' });
+                }
+            } else if (String(crs.teacher || '') !== normalizedUserId) {
+                return res.status(400).json({ message: 'Teacher is not assigned to the specified course' });
+            }
+
+            if (batchId && !classId) {
+                const matchedBatch = (crs.batches || []).find((b: any) => String(b._id) === String(batchId));
+                if (!matchedBatch) {
+                    return res.status(400).json({ message: 'Specified batch does not belong to the selected course' });
+                }
+                if (targetUser.role === 'student') {
+                    const inBatch = (matchedBatch.students || []).some((sid: any) => String(sid) === normalizedUserId);
+                    if (!inBatch) {
+                        return res.status(400).json({ message: 'Student is not a member of the specified course batch' });
+                    }
+                }
+            }
+        }
+
+        const checkInDate = checkIn ? new Date(checkIn) : new Date();
+        if (Number.isNaN(checkInDate.getTime())) {
+            return res.status(400).json({ message: 'Invalid checkIn timestamp' });
+        }
+        const normalizedDate = date ? new Date(date) : new Date(checkInDate);
+        if (Number.isNaN(normalizedDate.getTime())) {
+            return res.status(400).json({ message: 'Invalid attendance date' });
+        }
+        normalizedDate.setHours(0, 0, 0, 0);
+
+        let parsedCheckOut: Date | undefined;
+        if (checkOut) {
+            parsedCheckOut = new Date(checkOut);
+            if (Number.isNaN(parsedCheckOut.getTime())) {
+                return res.status(400).json({ message: 'Invalid checkOut timestamp' });
+            }
+        }
+
+        // Preserve teacher/student attendance target consistency: auto-bind student's currentClass when no explicit target is passed
+        const resolvedClassId = classId || (!courseId && targetUser.role === 'student' && targetUser.currentClass ? String(targetUser.currentClass) : undefined);
+
+        const sessionFilter: Record<string, unknown> = {
+            student: userId,
+            date: normalizedDate,
+        };
+        if (resolvedClassId) sessionFilter.class = resolvedClassId;
+        if (courseId) sessionFilter.course = courseId;
+        if (batchId) sessionFilter.batch = batchId;
+
+        const setPayload: Record<string, unknown> = {
+            student: userId,
+            status: String(status),
+            checkIn: checkInDate,
+            date: normalizedDate,
+            recordedBy: (req as any).user.id,
+        };
+        if (resolvedClassId) setPayload.class = resolvedClassId;
+        if (courseId) setPayload.course = courseId;
+        if (batchId) setPayload.batch = batchId;
+        if (typeof remarks === 'string') setPayload.remarks = remarks.trim();
+        if (parsedCheckOut) setPayload.checkOut = parsedCheckOut;
+
+        // Idempotent upsert keyed by session (prevents duplicate attendance entries on retries)
+        const record = await Attendance.findOneAndUpdate(
+            sessionFilter,
+            { $set: setPayload },
+            { upsert: true, new: true, runValidators: true }
+        );
 
         // Notify Student & Linked Parent of Absence or Late arrival (Vercel-safe awaited)
         if (status === 'absent' || status === 'late') {
             try {
-                const student = await User.findById(userId).select('name parent role');
+                const student = targetUser;
                 const baseUrl = getRequestBaseUrl(req);
                 const statusLabel = status === 'late' ? 'Late' : 'Absent';
-                const dateIso = (attendanceData.date as Date).toISOString();
+                const dateIso = normalizedDate.toISOString();
 
                 if (student) {
                     const tasks: Promise<unknown>[] = [
@@ -709,8 +1336,38 @@ export const manualRecordAttendance = async (req: Request, res: Response) => {
 export const updateAttendance = async (req: Request, res: Response) => {
     try {
         const { id } = req.params;
+        if (!mongoose.Types.ObjectId.isValid(String(id))) {
+            return res.status(400).json({ message: 'Invalid attendance ID' });
+        }
+
+        const { status, checkIn, checkOut, remarks } = req.body || {};
+        const allowedUpdate: Record<string, unknown> = {};
+        if (status !== undefined) {
+            if (!VALID_ATTENDANCE_STATUSES.has(String(status))) {
+                return res.status(400).json({ message: 'Invalid attendance status' });
+            }
+            allowedUpdate.status = String(status);
+        }
+        if (checkIn !== undefined) {
+            const parsed = new Date(checkIn);
+            if (Number.isNaN(parsed.getTime())) return res.status(400).json({ message: 'Invalid checkIn timestamp' });
+            allowedUpdate.checkIn = parsed;
+        }
+        if (checkOut !== undefined) {
+            const parsed = new Date(checkOut);
+            if (Number.isNaN(parsed.getTime())) return res.status(400).json({ message: 'Invalid checkOut timestamp' });
+            allowedUpdate.checkOut = parsed;
+        }
+        if (typeof remarks === 'string') {
+            allowedUpdate.remarks = remarks.trim();
+        }
+
         const previous = await Attendance.findById(id).select('status student date');
-        const updated = await Attendance.findByIdAndUpdate(id, req.body, { new: true });
+        const updated = await Attendance.findByIdAndUpdate(
+            id,
+            { $set: allowedUpdate },
+            { new: true, runValidators: true }
+        );
         if (!updated) return res.status(404).json({ message: 'Attendance record not found' });
 
         if (
@@ -783,8 +1440,127 @@ export const updateAttendance = async (req: Request, res: Response) => {
 
 export const getPendingFees = async (req: Request, res: Response) => {
     try {
-        const pending = await Fee.find({ status: { $ne: 'paid' } }).populate('student', 'name email');
-        res.status(200).json({ pending });
+        const limit = parseAdminLimit(req.query.limit, 250, 500);
+        const now = new Date();
+        const monthStart = new Date(now.getFullYear(), now.getMonth(), 1);
+
+        const remainingBalanceExpr = {
+            $max: [0, { $subtract: ['$amount', { $ifNull: ['$paidAmount', 0] }] }],
+        };
+
+        const [pending, pendingSummaryAgg, paidThisMonthAgg] = await Promise.all([
+            Fee.find({ status: { $ne: 'paid' } })
+                .populate('student', 'name email')
+                .sort({ dueDate: 1 })
+                .limit(limit),
+            Fee.aggregate([
+                { $match: { status: { $ne: 'paid' } } },
+                {
+                    $group: {
+                        _id: null,
+                        totalPending: { $sum: remainingBalanceExpr },
+                        totalFaceAmount: { $sum: '$amount' },
+                        totalCount: { $sum: 1 },
+                        unpaidCount: {
+                            $sum: { $cond: [{ $ne: ['$status', 'partially_paid'] }, 1, 0] },
+                        },
+                        partiallyPaidCount: {
+                            $sum: { $cond: [{ $eq: ['$status', 'partially_paid'] }, 1, 0] },
+                        },
+                        partiallyPaidFaceTotal: {
+                            $sum: { $cond: [{ $eq: ['$status', 'partially_paid'] }, '$amount', 0] },
+                        },
+                        partiallyPaidRecordedPaidTotal: {
+                            $sum: {
+                                $cond: [
+                                    { $eq: ['$status', 'partially_paid'] },
+                                    { $ifNull: ['$paidAmount', 0] },
+                                    0,
+                                ],
+                            },
+                        },
+                        partiallyPaidUnrecordedCount: {
+                            $sum: {
+                                $cond: [
+                                    {
+                                        $and: [
+                                            { $eq: ['$status', 'partially_paid'] },
+                                            { $lte: [{ $ifNull: ['$paidAmount', 0] }, 0] },
+                                        ],
+                                    },
+                                    1,
+                                    0,
+                                ],
+                            },
+                        },
+                        overdueCount: {
+                            $sum: {
+                                $cond: [
+                                    {
+                                        $or: [
+                                            { $eq: ['$status', 'overdue'] },
+                                            { $and: [{ $ne: ['$dueDate', null] }, { $lt: ['$dueDate', now] }] },
+                                        ],
+                                    },
+                                    1,
+                                    0,
+                                ],
+                            },
+                        },
+                        totalOverdue: {
+                            $sum: {
+                                $cond: [
+                                    {
+                                        $or: [
+                                            { $eq: ['$status', 'overdue'] },
+                                            { $and: [{ $ne: ['$dueDate', null] }, { $lt: ['$dueDate', now] }] },
+                                        ],
+                                    },
+                                    remainingBalanceExpr,
+                                    0,
+                                ],
+                            },
+                        },
+                    },
+                },
+            ]),
+            Fee.aggregate([
+                { $match: { status: 'paid', paidDate: { $gte: monthStart } } },
+                { $group: { _id: null, total: { $sum: '$amount' }, count: { $sum: 1 } } },
+            ]),
+        ]);
+
+        const aggRow = pendingSummaryAgg?.[0] || {};
+        const totalPending = Number(aggRow.totalPending || 0);
+        const totalFaceAmount = Number(aggRow.totalFaceAmount || 0);
+        const totalOverdue = Number(aggRow.totalOverdue || 0);
+        const overdueCount = Number(aggRow.overdueCount || 0);
+        const unpaidCount = Number(aggRow.unpaidCount || 0);
+        const partiallyPaidCount = Number(aggRow.partiallyPaidCount || 0);
+        const partiallyPaidFaceTotal = Number(aggRow.partiallyPaidFaceTotal || 0);
+        const partiallyPaidRecordedPaidTotal = Number(aggRow.partiallyPaidRecordedPaidTotal || 0);
+        const partiallyPaidUnrecordedCount = Number(aggRow.partiallyPaidUnrecordedCount || 0);
+        const totalPendingCount = Number(aggRow.totalCount || 0);
+        const collectedThisMonth = Number(paidThisMonthAgg?.[0]?.total || 0);
+
+        res.status(200).json({
+            pending,
+            summary: {
+                totalPending,
+                totalFaceAmount,
+                totalOverdue,
+                overdueCount,
+                collectedThisMonth,
+                unpaidCount,
+                partiallyPaidCount,
+                partiallyPaidFaceTotal,
+                partiallyPaidRecordedPaidTotal,
+                partiallyPaidUnrecordedCount,
+                hasEstimatedPartialBalances: partiallyPaidUnrecordedCount > 0,
+                totalPendingCount,
+                truncated: totalPendingCount > pending.length,
+            },
+        });
     } catch (error) {
         res.status(500).json({ message: 'Internal server error' });
     }
@@ -792,35 +1568,102 @@ export const getPendingFees = async (req: Request, res: Response) => {
 
 export const generateFeeVoucher = async (req: Request, res: Response) => {
     try {
-        const { studentId, amount, type, dueDate, remarks } = req.body;
+        const { studentId, classId, courseId, amount, type, dueDate, remarks } = req.body || {};
         const baseUrl = getRequestBaseUrl(req);
 
+        const parsedAmount = Number(amount);
+        if (!Number.isFinite(parsedAmount) || parsedAmount <= 0) {
+            return res.status(400).json({ message: 'Fee amount must be a positive number' });
+        }
+        const trimmedType = typeof type === 'string' ? type.trim() : '';
+        if (!trimmedType) {
+            return res.status(400).json({ message: 'Fee type/description is required' });
+        }
+        const parsedDueDate = dueDate ? new Date(dueDate) : null;
+        if (!parsedDueDate || Number.isNaN(parsedDueDate.getTime())) {
+            return res.status(400).json({ message: 'A valid dueDate is required' });
+        }
+
+        // Billing-period bounds (calendar month of dueDate) to prevent duplicate period billing
+        const periodStart = new Date(parsedDueDate.getFullYear(), parsedDueDate.getMonth(), 1);
+        const periodEnd = new Date(parsedDueDate.getFullYear(), parsedDueDate.getMonth() + 1, 1);
+
         if (!studentId) {
-            const students = await User.find({ role: 'student', status: { $ne: 'suspended' } }).select('_id name parent');
-            if (students.length === 0) {
-                return res.status(400).json({ message: 'No active students found' });
+            let targetFilter: Record<string, unknown> = { role: 'student', status: 'active' };
+            if (classId) {
+                if (!mongoose.Types.ObjectId.isValid(String(classId))) {
+                    return res.status(400).json({ message: 'Invalid classId' });
+                }
+                const cls = await Class.findById(classId).select('students batches');
+                if (!cls) return res.status(404).json({ message: 'Class not found' });
+                const ids = new Set<string>();
+                cls.students?.forEach((s) => ids.add(String(s)));
+                cls.batches?.forEach((b) => b.students?.forEach((s) => ids.add(String(s))));
+                targetFilter = { _id: { $in: Array.from(ids) }, role: 'student', status: 'active' };
+            } else if (courseId) {
+                if (!mongoose.Types.ObjectId.isValid(String(courseId))) {
+                    return res.status(400).json({ message: 'Invalid courseId' });
+                }
+                const crs = await Course.findById(courseId).select('enrolledStudents batches');
+                if (!crs) return res.status(404).json({ message: 'Course not found' });
+                const ids = new Set<string>();
+                crs.enrolledStudents?.forEach((s) => ids.add(String(s)));
+                crs.batches?.forEach((b) => b.students?.forEach((s) => ids.add(String(s))));
+                targetFilter = { _id: { $in: Array.from(ids) }, role: 'student', status: 'active' };
             }
 
-            const operations = students.map(s => ({
-                insertOne: {
-                    document: { student: s._id, amount, type, dueDate, status: 'unpaid', remarks }
-                }
-            }));
-            
-            await Fee.bulkWrite(operations);
+            const students = await User.find(targetFilter).select('_id name parent');
+            if (students.length === 0) {
+                return res.status(400).json({ message: 'No active students found in the selected cohort' });
+            }
 
-            // Vercel-safe bulk delivery to all students AND their linked parents (persisted + personal socket + email)
-            const parentIds = students
+            // Atomic per-student period upsert avoids read-before-write races within bulk generation
+            const trimmedRemarks = typeof remarks === 'string' && remarks.trim() ? remarks.trim() : undefined;
+            const operations = students.map((s) => {
+                const insertDoc: Record<string, unknown> = {
+                    student: s._id,
+                    amount: parsedAmount,
+                    type: trimmedType,
+                    dueDate: parsedDueDate,
+                    status: 'unpaid',
+                };
+                if (trimmedRemarks) insertDoc.remarks = trimmedRemarks;
+                return {
+                    updateOne: {
+                        filter: {
+                            student: s._id,
+                            type: trimmedType,
+                            dueDate: { $gte: periodStart, $lt: periodEnd },
+                        },
+                        update: { $setOnInsert: insertDoc },
+                        upsert: true,
+                    },
+                };
+            });
+
+            const bulkResult: any = await Fee.bulkWrite(operations, { ordered: false });
+            const upsertedIndices = new Set<number>(
+                Object.keys(bulkResult?.upsertedIds || {}).map((idx) => Number(idx))
+            );
+            const newlyBilledStudents = students.filter((_s, idx) => upsertedIndices.has(idx));
+
+            if (newlyBilledStudents.length === 0) {
+                return res.status(409).json({
+                    message: `All ${students.length} student(s) already have a "${trimmedType}" voucher for this billing period`,
+                });
+            }
+
+            const parentIds = newlyBilledStudents
                 .map((s) => s.parent)
                 .filter((pid): pid is NonNullable<typeof pid> => Boolean(pid));
 
             await Promise.allSettled([
                 NotificationService.sendToMany({
-                    recipientIds: students.map((s) => s._id as mongoose.Types.ObjectId),
+                    recipientIds: newlyBilledStudents.map((s) => s._id as mongoose.Types.ObjectId),
                     type: 'FEE',
                     title: 'New Fee Voucher Generated',
-                    content: `A new fee voucher for ${type} (PKR ${amount}) has been generated. Due date: ${new Date(dueDate).toLocaleDateString()}.`,
-                    data: { description: type, amount, dueDate, remarks, status: 'unpaid', isParent: false, baseUrl },
+                    content: `A new fee voucher for ${trimmedType} (PKR ${parsedAmount}) has been generated. Due date: ${parsedDueDate.toLocaleDateString()}.`,
+                    data: { description: trimmedType, amount: parsedAmount, dueDate: parsedDueDate, remarks, status: 'unpaid', isParent: false, baseUrl },
                     priority: 'high',
                     deliveryMode: 'individual',
                     baseUrl,
@@ -830,8 +1673,8 @@ export const generateFeeVoucher = async (req: Request, res: Response) => {
                         recipientIds: parentIds as mongoose.Types.ObjectId[],
                         type: 'FEE',
                         title: 'Child Fee Voucher Generated',
-                        content: `A new fee voucher for ${type} (PKR ${amount}) has been generated for your child. Due date: ${new Date(dueDate).toLocaleDateString()}.`,
-                        data: { description: type, amount, dueDate, remarks, status: 'unpaid', isParent: true, baseUrl },
+                        content: `A new fee voucher for ${trimmedType} (PKR ${parsedAmount}) has been generated for your child. Due date: ${parsedDueDate.toLocaleDateString()}.`,
+                        data: { description: trimmedType, amount: parsedAmount, dueDate: parsedDueDate, remarks, status: 'unpaid', isParent: true, baseUrl },
                         priority: 'high',
                         deliveryMode: 'individual',
                         baseUrl,
@@ -839,21 +1682,61 @@ export const generateFeeVoucher = async (req: Request, res: Response) => {
                     : Promise.resolve(),
             ]);
 
-            return res.status(201).json({ message: `Vouchers generated for ${students.length} students` });
+            const skippedCount = students.length - newlyBilledStudents.length;
+            return res.status(201).json({
+                message: `Vouchers generated for ${newlyBilledStudents.length} student(s)${skippedCount ? ` (${skippedCount} already billed skipped)` : ''}`,
+                createdCount: newlyBilledStudents.length,
+                skippedCount,
+            });
         }
 
-        const fee = await Fee.create({ student: studentId, amount, type, dueDate, status: 'unpaid', remarks });
+        const normalizedStudentId = String(studentId);
+        if (!mongoose.Types.ObjectId.isValid(normalizedStudentId)) {
+            return res.status(400).json({ message: 'Invalid studentId' });
+        }
 
-        // Fetch student with real parent link
-        const student = await User.findById(studentId).select('name parent');
+        const student = await User.findById(normalizedStudentId).select('name parent role');
+        if (!student) {
+            return res.status(404).json({ message: 'Student not found' });
+        }
+        if (student.role !== 'student') {
+            return res.status(400).json({ message: 'Fee vouchers can only be generated for student accounts' });
+        }
+
+        const feePayload: Record<string, unknown> = {
+            student: normalizedStudentId,
+            amount: parsedAmount,
+            type: trimmedType,
+            dueDate: parsedDueDate,
+            status: 'unpaid',
+        };
+        if (typeof remarks === 'string' && remarks.trim()) feePayload.remarks = remarks.trim();
+
+        // Atomic $setOnInsert upsert prevents read-before-write gaps (full DB concurrency guarantee also requires a unique index)
+        const upsertResult: any = await Fee.findOneAndUpdate(
+            {
+                student: normalizedStudentId,
+                type: trimmedType,
+                dueDate: { $gte: periodStart, $lt: periodEnd },
+            },
+            { $setOnInsert: feePayload },
+            { upsert: true, new: true, includeResultMetadata: true, runValidators: true }
+        );
+
+        if (upsertResult?.lastErrorObject?.updatedExisting) {
+            return res.status(409).json({
+                message: `A "${trimmedType}" voucher already exists for this student in the same billing month`,
+            });
+        }
+        const fee = upsertResult?.value ?? upsertResult;
 
         const notifyTasks: Promise<unknown>[] = [
             NotificationService.send({
                 recipient: new mongoose.Types.ObjectId(studentId) as any,
                 type: 'FEE',
                 title: 'New Fee Voucher Generated',
-                content: `A new fee voucher for ${type} (PKR ${amount}) has been generated. Due date: ${new Date(dueDate).toLocaleDateString()}`,
-                data: { description: type, amount, dueDate, remarks, status: 'unpaid', studentName: student?.name, isParent: false, baseUrl },
+                content: `A new fee voucher for ${trimmedType} (PKR ${parsedAmount}) has been generated. Due date: ${parsedDueDate.toLocaleDateString()}`,
+                data: { description: trimmedType, amount: parsedAmount, dueDate: parsedDueDate, remarks, status: 'unpaid', studentName: student?.name, isParent: false, baseUrl },
                 priority: 'high'
             }),
         ];
@@ -864,8 +1747,8 @@ export const generateFeeVoucher = async (req: Request, res: Response) => {
                     recipient: student.parent as any,
                     type: 'FEE',
                     title: `Child Fee Voucher Generated: ${student.name}`,
-                    content: `A new fee voucher for ${student.name} (${type} - PKR ${amount}) has been generated. Due date: ${new Date(dueDate).toLocaleDateString()}`,
-                    data: { description: type, amount, dueDate, remarks, status: 'unpaid', studentName: student.name, isParent: true, baseUrl },
+                    content: `A new fee voucher for ${student.name} (${trimmedType} - PKR ${parsedAmount}) has been generated. Due date: ${parsedDueDate.toLocaleDateString()}`,
+                    data: { description: trimmedType, amount: parsedAmount, dueDate: parsedDueDate, remarks, status: 'unpaid', studentName: student.name, isParent: true, baseUrl },
                     priority: 'high'
                 })
             );
@@ -881,32 +1764,100 @@ export const generateFeeVoucher = async (req: Request, res: Response) => {
 
 export const recordFeePayment = async (req: Request, res: Response) => {
     try {
-        const { id } = req.params;
-        const { paymentMethod, transactionId, remarks } = req.body || {};
-
-        const fee = await Fee.findById(id).populate('student', 'name parent');
-        if (!fee) return res.status(404).json({ message: 'Fee voucher not found' });
-
-        fee.status = 'paid';
-        fee.paidDate = new Date();
-        if (paymentMethod && ['cash', 'card', 'online'].includes(paymentMethod)) {
-            fee.paymentMethod = paymentMethod;
+        const id = String(req.params.id || '');
+        if (!mongoose.Types.ObjectId.isValid(id)) {
+            return res.status(400).json({ message: 'Invalid fee voucher ID' });
         }
-        if (transactionId) fee.transactionId = String(transactionId);
-        if (remarks) fee.remarks = String(remarks);
-        await fee.save();
+        const { paymentMethod, transactionId, remarks, paymentAmount, paidAmount } = req.body || {};
+
+        const existing = await Fee.findById(id).select('status amount paidAmount');
+        if (!existing) return res.status(404).json({ message: 'Fee voucher not found' });
+        if (existing.status === 'paid') {
+            return res.status(409).json({ message: 'Fee voucher is already marked as paid' });
+        }
+
+        const faceAmount = Number(existing.amount || 0);
+        const alreadyPaid = Math.max(0, Number(existing.paidAmount || 0));
+        const remainingBefore = Math.max(0, faceAmount - alreadyPaid);
+        if (remainingBefore <= 0) {
+            return res.status(409).json({ message: 'Fee voucher has no remaining balance' });
+        }
+
+        // Cumulative installment semantics: paymentAmount (or legacy paidAmount param) is the installment paid in THIS payment.
+        // Omitting it settles the entire remaining balance.
+        const rawInstallment = paymentAmount !== undefined && paymentAmount !== null && paymentAmount !== ''
+            ? paymentAmount
+            : paidAmount;
+
+        let installment = remainingBefore;
+        if (rawInstallment !== undefined && rawInstallment !== null && rawInstallment !== '') {
+            const parsedInstallment = Number(rawInstallment);
+            if (!Number.isFinite(parsedInstallment) || parsedInstallment <= 0) {
+                return res.status(400).json({
+                    message: 'Payment amount must be greater than 0',
+                });
+            }
+            if (parsedInstallment > remainingBefore) {
+                return res.status(400).json({
+                    message: `Payment amount (${parsedInstallment}) exceeds remaining balance (${remainingBefore})`,
+                });
+            }
+            installment = parsedInstallment;
+        }
+
+        const newCumulativePaid = alreadyPaid + installment;
+        const remainingAfter = Math.max(0, faceAmount - newCumulativePaid);
+        const nextStatus: 'paid' | 'partially_paid' = remainingAfter === 0 ? 'paid' : 'partially_paid';
+
+        const updateFields: Record<string, unknown> = {
+            status: nextStatus,
+            paidAmount: newCumulativePaid,
+        };
+        if (nextStatus === 'paid') {
+            updateFields.paidDate = new Date();
+        }
+        if (paymentMethod && ['cash', 'card', 'online'].includes(paymentMethod)) {
+            updateFields.paymentMethod = paymentMethod;
+        }
+        if (transactionId) updateFields.transactionId = String(transactionId).trim();
+        if (remarks) updateFields.remarks = String(remarks).trim();
+
+        // Optimistic-concurrency guard on current paidAmount + non-paid status prevents concurrent installment overwrites
+        const concurrencyFilter: Record<string, unknown> = {
+            _id: id,
+            status: { $ne: 'paid' },
+            ...(alreadyPaid === 0
+                ? { $or: [{ paidAmount: 0 }, { paidAmount: { $exists: false } }, { paidAmount: null }] }
+                : { paidAmount: alreadyPaid }),
+        };
+
+        const fee = await Fee.findOneAndUpdate(
+            concurrencyFilter,
+            { $set: updateFields },
+            { new: true, runValidators: true }
+        ).populate('student', 'name parent');
+
+        if (!fee) {
+            return res.status(409).json({
+                message: 'Fee voucher payment state changed concurrently; please refresh and retry',
+            });
+        }
 
         const student = fee.student as any;
         const studentId = student?._id || fee.student;
         const studentName = student?.name || 'Student';
         const parentId = student?.parent;
         const baseUrl = getRequestBaseUrl(req);
+        const isPartial = nextStatus === 'partially_paid';
 
         const receiptData = {
             description: fee.type,
-            amount: fee.amount,
-            status: 'paid',
-            paidDate: fee.paidDate,
+            amount: installment,
+            totalAmount: faceAmount,
+            cumulativePaid: newCumulativePaid,
+            remainingBalance: remainingAfter,
+            status: nextStatus,
+            paidDate: fee.paidDate || new Date(),
             paymentMethod: fee.paymentMethod || 'cash',
             transactionId: fee.transactionId,
             remarks: fee.remarks,
@@ -914,12 +1865,24 @@ export const recordFeePayment = async (req: Request, res: Response) => {
             baseUrl,
         };
 
+        const studentTitle = isPartial ? 'Partial Fee Payment Receipt' : 'Fee Payment Receipt';
+        const studentContent = isPartial
+            ? `Partial payment of PKR ${installment} for ${fee.type} has been recorded (Total paid: PKR ${newCumulativePaid} / ${faceAmount}; Remaining balance: PKR ${remainingAfter}).`
+            : `Payment of PKR ${installment} for ${fee.type} has been confirmed. Voucher settled in full (PKR ${faceAmount}).`;
+
+        const parentTitle = isPartial
+            ? `Partial Fee Payment Receipt — ${studentName}`
+            : `Fee Payment Receipt — ${studentName}`;
+        const parentContent = isPartial
+            ? `Partial payment of PKR ${installment} for ${studentName} (${fee.type}) has been recorded (Total paid: PKR ${newCumulativePaid} / ${faceAmount}; Remaining balance: PKR ${remainingAfter}).`
+            : `Payment of PKR ${installment} for ${studentName} (${fee.type}) has been confirmed. Voucher settled in full (PKR ${faceAmount}).`;
+
         const tasks: Promise<unknown>[] = [
             NotificationService.send({
                 recipient: studentId,
                 type: 'FEE',
-                title: 'Fee Payment Receipt',
-                content: `Payment of PKR ${fee.amount} for ${fee.type} has been confirmed.`,
+                title: studentTitle,
+                content: studentContent,
                 data: { ...receiptData, isParent: false },
                 priority: 'medium',
             }),
@@ -930,8 +1893,8 @@ export const recordFeePayment = async (req: Request, res: Response) => {
                 NotificationService.send({
                     recipient: parentId,
                     type: 'FEE',
-                    title: `Fee Payment Receipt — ${studentName}`,
-                    content: `Payment of PKR ${fee.amount} for ${studentName} (${fee.type}) has been confirmed.`,
+                    title: parentTitle,
+                    content: parentContent,
                     data: { ...receiptData, isParent: true },
                     priority: 'medium',
                 })
@@ -940,7 +1903,15 @@ export const recordFeePayment = async (req: Request, res: Response) => {
 
         await Promise.allSettled(tasks);
 
-        res.status(200).json({ message: 'Payment recorded and receipt emailed', fee });
+        res.status(200).json({
+            message: isPartial
+                ? `Partial payment of PKR ${installment} recorded (Remaining: PKR ${remainingAfter})`
+                : 'Payment recorded and receipt emailed',
+            fee,
+            paymentRecorded: installment,
+            cumulativePaid: newCumulativePaid,
+            remainingBalance: remainingAfter,
+        });
     } catch (error) {
         console.error('[Admin Controller] recordFeePayment error:', error);
         res.status(500).json({ message: 'Internal server error' });
@@ -1128,10 +2099,12 @@ export const toggleCurriculumLock = async (req: Request, res: Response) => {
  */
 export const getEnrollmentRequests = async (req: Request, res: Response) => {
     try {
+        const limit = parseAdminLimit(req.query.limit, 200, 500);
         const requests = await EnrollmentRequest.find({ status: 'pending' })
             .populate('student', 'name email studentId')
             .populate('targetId')
-            .sort({ appliedAt: -1 });
+            .sort({ appliedAt: -1 })
+            .limit(limit);
         
         console.log(chalk.blue(`[Admin] Fetched ${requests.length} pending enrollment requests.`));
         res.status(200).json({ requests });
@@ -1240,18 +2213,37 @@ export const processEnrollmentRequest = async (req: any, res: Response) => {
             let updatedUserClass = false;
             try {
                 if (request.targetType === 'Class') {
-                    // Step 1: Atomically reserve seat in Class enforcing capacity at write-lock time (prevents capacity race)
+                    // Step 1: Atomically reserve seat in Class counting unique students across BOTH students and batches.students
                     const classCapacityFilter: Record<string, unknown> = {
                         _id: request.targetId,
                         $or: [
                             { students: request.student },
+                            { 'batches.students': request.student },
                             { capacity: { $exists: false } },
                             { capacity: null },
                             { capacity: { $lte: 0 } },
                             {
                                 $expr: {
                                     $lt: [
-                                        { $size: { $ifNull: ['$students', []] } },
+                                        {
+                                            $size: {
+                                                $setUnion: [
+                                                    { $ifNull: ['$students', []] },
+                                                    {
+                                                        $reduce: {
+                                                            input: { $ifNull: ['$batches', []] },
+                                                            initialValue: [],
+                                                            in: {
+                                                                $setUnion: [
+                                                                    '$$value',
+                                                                    { $ifNull: ['$$this.students', []] },
+                                                                ],
+                                                            },
+                                                        },
+                                                    },
+                                                ],
+                                            },
+                                        },
                                         '$capacity',
                                     ],
                                 },
@@ -1471,6 +2463,10 @@ export const getAdminStats = async (req: Request, res: Response) => {
 export const getStudentOversightData = async (req: Request, res: Response) => {
     try {
         const { id } = req.params;
+        if (!mongoose.Types.ObjectId.isValid(String(id))) {
+            return res.status(400).json({ message: 'Invalid student ID' });
+        }
+        const limit = parseAdminLimit(req.query.limit, 100, 250);
         const targetId = new mongoose.Types.ObjectId(id as string);
         const student = await User.findById(targetId).populate('currentClass', 'name');
         if (!student) return res.status(404).json({ message: 'Student not found' });
@@ -1479,22 +2475,26 @@ export const getStudentOversightData = async (req: Request, res: Response) => {
             Attendance.find({ student: targetId })
                 .populate('course', 'title')
                 .populate('class', 'name')
-                .sort({ date: -1 }),
-            Fee.find({ student: targetId }).sort({ dueDate: -1 }),
-            Submission.find({ student: targetId }).populate('assignment', 'title dueDate').sort({ submittedAt: -1 }),
+                .sort({ date: -1 })
+                .limit(limit),
+            Fee.find({ student: targetId }).sort({ dueDate: -1 }).limit(limit),
+            Submission.find({ student: targetId }).populate('assignment', 'title dueDate').sort({ submittedAt: -1 }).limit(limit),
             Grade.find({ student: targetId }).populate({
                 path: 'exam',
                 populate: { path: 'course', select: 'title' }
-            }).sort({ createdAt: -1 })
+            }).sort({ createdAt: -1 }).limit(limit)
         ]);
 
-        // Calculate attendance percentage
         const present = attendance.filter((r: any) => r.status === 'present').length;
-        const attendancePercentage = attendance.length ? ((present / attendance.length) * 100).toFixed(0) + '%' : '0%';
+        const hasAttendanceRecords = attendance.length > 0;
+        const attendancePercentage = hasAttendanceRecords
+            ? ((present / attendance.length) * 100).toFixed(0) + '%'
+            : 'N/A';
 
         res.status(200).json({
             student,
             attendancePercentage,
+            hasAttendanceRecords,
             attendance,
             fees,
             submissions,
@@ -1508,6 +2508,9 @@ export const getStudentOversightData = async (req: Request, res: Response) => {
 export const getTeacherOversightData = async (req: Request, res: Response) => {
     try {
         const { id } = req.params;
+        if (!mongoose.Types.ObjectId.isValid(String(id))) {
+            return res.status(400).json({ message: 'Invalid teacher ID' });
+        }
         const targetId = new mongoose.Types.ObjectId(id as string);
         const teacher = await User.findById(targetId).populate('department', 'name');
         if (!teacher) return res.status(404).json({ message: 'Teacher not found' });
@@ -1515,14 +2518,16 @@ export const getTeacherOversightData = async (req: Request, res: Response) => {
         const [classes, courses, assignments] = await Promise.all([
             Class.find({ classTeacher: targetId }),
             Course.find({ teacher: targetId }),
-            Assignment.find({ teacher: targetId }).select('_id')
+            Assignment.find({ teacher: targetId, isArchived: { $ne: true } }).select('_id')
         ]);
 
         const assignmentIds = assignments.map((a: any) => a._id);
-        const pendingGradingCount = await Submission.countDocuments({
-            assignment: { $in: assignmentIds },
-            status: { $in: ['submitted', 'late'] }
-        });
+        const pendingGradingCount = assignmentIds.length > 0
+            ? await Submission.countDocuments({
+                assignment: { $in: assignmentIds },
+                status: { $in: ['submitted', 'late'] }
+            })
+            : 0;
 
         res.status(200).json({
             teacher,
@@ -1542,29 +2547,57 @@ export const getTeacherOversightData = async (req: Request, res: Response) => {
 export const getParentOversightData = async (req: Request, res: Response) => {
     try {
         const { id } = req.params;
+        if (!mongoose.Types.ObjectId.isValid(String(id))) {
+            return res.status(400).json({ message: 'Invalid parent ID' });
+        }
         const targetId = new mongoose.Types.ObjectId(id as string);
         const parent = await User.findById(targetId);
         if (!parent) return res.status(404).json({ message: 'Parent not found' });
 
         const children = await User.find({ parent: targetId, role: 'student' }).populate('currentClass', 'name');
-        
-        const childrenSummaries = await Promise.all(children.map(async (child) => {
-            const [attendance, latestGrade] = await Promise.all([
-                Attendance.find({ student: child._id }),
-                Grade.findOne({ student: child._id }).sort({ createdAt: -1 })
-            ]);
+        const childIds = children.map((c) => c._id);
 
-            const present = attendance.filter((r: any) => r.status === 'present').length;
-            const attendancePct = attendance.length ? ((present / attendance.length) * 100).toFixed(0) + '%' : '0%';
+        // Single batched queries eliminate N+1 per-child database calls
+        const [allAttendance, allGrades] = childIds.length > 0
+            ? await Promise.all([
+                Attendance.find({ student: { $in: childIds } }).select('student status'),
+                Grade.find({ student: { $in: childIds } }).sort({ createdAt: -1 }).select('student obtainedMarks createdAt'),
+            ])
+            : [[], []];
+
+        const attendanceByChild = new Map<string, { total: number; present: number }>();
+        for (const rec of allAttendance) {
+            const sid = String(rec.student);
+            const entry = attendanceByChild.get(sid) || { total: 0, present: 0 };
+            entry.total += 1;
+            if (rec.status === 'present') entry.present += 1;
+            attendanceByChild.set(sid, entry);
+        }
+
+        const latestGradeByChild = new Map<string, number>();
+        for (const g of allGrades) {
+            const sid = String(g.student);
+            if (!latestGradeByChild.has(sid)) {
+                latestGradeByChild.set(sid, g.obtainedMarks);
+            }
+        }
+
+        const childrenSummaries = children.map((child) => {
+            const cid = String(child._id);
+            const att = attendanceByChild.get(cid);
+            const attendancePct = att && att.total > 0
+                ? `${Math.round((att.present / att.total) * 100)}%`
+                : 'N/A';
 
             return {
                 student: child,
                 summary: {
                     attendance: attendancePct,
-                    recentGrade: latestGrade ? latestGrade.obtainedMarks : 'N/A'
+                    hasAttendanceRecords: Boolean(att && att.total > 0),
+                    recentGrade: latestGradeByChild.has(cid) ? latestGradeByChild.get(cid) : 'N/A',
                 }
             };
-        }));
+        });
 
         res.status(200).json({
             parent,

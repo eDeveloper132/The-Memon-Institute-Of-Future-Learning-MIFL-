@@ -273,6 +273,13 @@
     <script type="module">
         import { showToast } from '/components/ui-components.js?v=1.6';
 
+        const escapeHtml = (val) => String(val ?? '')
+            .replace(/&/g, '&amp;')
+            .replace(/</g, '&lt;')
+            .replace(/>/g, '&gt;')
+            .replace(/"/g, '&quot;')
+            .replace(/'/g, '&#39;');
+
         let allTeachers = [],
             allStudents = [],
             allClasses = [],
@@ -407,8 +414,8 @@
                 item.className =
                     'px-4 py-2 hover:bg-blue-50 cursor-pointer text-sm border-b last:border-0';
                 item.innerHTML = `
-                    <p class="font-bold">${t.name}</p>
-                    <p class="text-[10px] text-gray-400">${t.email}</p>
+                    <p class="font-bold">${escapeHtml(t.name)}</p>
+                    <p class="text-[10px] text-gray-400">${escapeHtml(t.email)}</p>
                 `;
                 item.onclick = () => {
                     document.getElementById('selectedTeacherId').value = t._id;
@@ -445,6 +452,8 @@
                 : '<div class="col-span-full text-center py-20 text-gray-500">No classes found.</div>';
 
             classes.forEach(c => {
+                const safeId = escapeHtml(c._id);
+                const safeName = escapeHtml(c.name);
                 const card = document.createElement('div');
                 card.className =
                     'bg-white rounded-xl shadow-sm border border-gray-100 p-6 hover:shadow-md transition';
@@ -452,51 +461,51 @@
                     <div class="flex justify-between items-start mb-4">
                         <div class="flex gap-2">
                             <span class="bg-blue-100 text-blue-600 px-3 py-1 rounded-lg text-xs font-bold uppercase">
-                                Level ${c.gradeLevel}
+                                Level ${escapeHtml(c.gradeLevel)}
                             </span>
                             <span class="bg-gray-100 text-gray-600 px-3 py-1 rounded-lg text-xs font-bold uppercase">
-                                Sec ${c.section || 'N/A'}
+                                Sec ${escapeHtml(c.section || 'N/A')}
                             </span>
                         </div>
                         <span class="text-xs text-gray-400 font-bold">
-                            ${c.academicYear}
+                            ${escapeHtml(c.academicYear)}
                         </span>
                     </div>
-                    <h3 class="text-xl font-bold text-gray-900 mb-2 truncate" title="${c.name}">
-                        ${c.name}
+                    <h3 class="text-xl font-bold text-gray-900 mb-2 truncate" title="${safeName}">
+                        ${safeName}
                     </h3>
                     <div class="flex justify-between items-end mb-6">
                         <p class="text-sm text-gray-500">
                             Teacher:
                             <span class="text-blue-600 font-bold">
-                                ${c.classTeacher?.name || 'Unassigned'}
+                                ${escapeHtml(c.classTeacher?.name || 'Unassigned')}
                             </span>
                         </p>
                         <div class="flex gap-4 text-right">
                             <div>
                                 <p class="text-[9px] font-black text-gray-400 uppercase tracking-widest">Enrollment</p>
-                                <button data-action="fee" data-id="${c._id}" data-feetype="enrollment" data-fee="${c.enrollmentFee || 0}" class="text-xs font-black text-blue-600 hover:scale-110 transition">PKR ${c.enrollmentFee || 0}</button>
+                                <button data-action="fee" data-id="${safeId}" data-feetype="enrollment" data-fee="${Number(c.enrollmentFee || 0)}" class="text-xs font-black text-blue-600 hover:scale-110 transition">PKR ${Number(c.enrollmentFee || 0).toLocaleString()}</button>
                             </div>
                             <div>
                                 <p class="text-[9px] font-black text-gray-400 uppercase tracking-widest">Monthly</p>
-                                <button data-action="fee" data-id="${c._id}" data-feetype="monthly" data-fee="${c.monthlyFee || 0}" class="text-xs font-black text-green-600 hover:scale-110 transition">PKR ${c.monthlyFee || 0}</button>
+                                <button data-action="fee" data-id="${safeId}" data-feetype="monthly" data-fee="${Number(c.monthlyFee || 0)}" class="text-xs font-black text-green-600 hover:scale-110 transition">PKR ${Number(c.monthlyFee || 0).toLocaleString()}</button>
                             </div>
                         </div>
                     </div>
                     <div class="flex border-t border-gray-50 pt-4 gap-2">
-                        <button data-action="view" data-id="${c._id}" data-name="${c.name}" class="flex-1 bg-gray-50 text-gray-700 py-2 rounded-lg font-bold text-xs hover:bg-gray-100 transition">
+                        <button data-action="view" data-id="${safeId}" data-name="${safeName}" class="flex-1 bg-gray-50 text-gray-700 py-2 rounded-lg font-bold text-xs hover:bg-gray-100 transition">
                             View
                         </button>
-                        <button data-action="batches" data-id="${c._id}" data-name="${c.name}" class="flex-1 bg-blue-50 text-blue-600 py-2 rounded-lg font-bold text-xs hover:bg-blue-600 hover:text-white transition">
+                        <button data-action="batches" data-id="${safeId}" data-name="${safeName}" class="flex-1 bg-blue-50 text-blue-600 py-2 rounded-lg font-bold text-xs hover:bg-blue-600 hover:text-white transition">
                             Batches
                         </button>
-                        <button data-action="lock" data-id="${c._id}" data-locked="${!c.classCurriculumLocked}" class="w-10 h-10 ${c.classCurriculumLocked ? 'bg-orange-100 text-orange-600' : 'bg-gray-50 text-gray-400'} rounded-lg flex items-center justify-center hover:bg-orange-600 hover:text-white transition" title="${c.classCurriculumLocked ? 'Unlock' : 'Lock'} Curriculum">
+                        <button data-action="lock" data-id="${safeId}" data-locked="${!c.classCurriculumLocked}" class="w-10 h-10 ${c.classCurriculumLocked ? 'bg-orange-100 text-orange-600' : 'bg-gray-50 text-gray-400'} rounded-lg flex items-center justify-center hover:bg-orange-600 hover:text-white transition" title="${c.classCurriculumLocked ? 'Unlock' : 'Lock'} Curriculum">
                             <i class="fa-solid fa-${c.classCurriculumLocked ? 'lock' : 'lock-open'}"></i>
                         </button>
-                        <button data-action="edit" data-id="${c._id}" class="w-10 h-10 bg-indigo-50 text-indigo-600 rounded-lg flex items-center justify-center hover:bg-indigo-600 hover:text-white transition">
+                        <button data-action="edit" data-id="${safeId}" class="w-10 h-10 bg-indigo-50 text-indigo-600 rounded-lg flex items-center justify-center hover:bg-indigo-600 hover:text-white transition">
                             <i class="fa-solid fa-pen-to-square"></i>
                         </button>
-                        <button data-action="delete" data-id="${c._id}" class="w-10 h-10 bg-red-50 text-red-500 rounded-lg flex items-center justify-center hover:bg-red-500 transition">
+                        <button data-action="delete" data-id="${safeId}" class="w-10 h-10 bg-red-50 text-red-500 rounded-lg flex items-center justify-center hover:bg-red-500 transition">
                             <i class="fa-solid fa-trash-can"></i>
                         </button>
                     </div>
@@ -557,7 +566,7 @@
                     'bg-white border border-blue-200 rounded-full px-3 py-1 text-[11px] shadow-sm flex items-center hover:bg-blue-600 hover:text-white transition cursor-pointer';
                 tag.innerHTML = `
                     <div class="w-1.5 h-1.5 rounded-full bg-green-500 mr-2"></div>
-                    <span class="font-bold">${s.name}</span>
+                    <span class="font-bold">${escapeHtml(s.name)}</span>
                 `;
                 tag.onclick = () => openQuickAssign(s);
                 container.appendChild(tag);
@@ -581,7 +590,7 @@
                 btn.className =
                     'w-full p-3 text-left hover:bg-blue-50 flex justify-between items-center group transition border-b last:border-0';
                 btn.innerHTML = `
-                    <span class="font-bold text-gray-700">${b.name}</span>
+                    <span class="font-bold text-gray-700">${escapeHtml(b.name)}</span>
                     <i class="fa-solid fa-plus text-blue-500"></i>
                 `;
                 btn.onclick = async () => {
@@ -612,7 +621,7 @@
 
                 div.innerHTML = `
                     <div class="flex justify-between items-center mb-4">
-                        <h4 class="font-bold text-blue-600">${b.name}</h4>
+                        <h4 class="font-bold text-blue-600">${escapeHtml(b.name)}</h4>
                         <button class="rb-btn text-red-400 hover:text-red-600 transition">
                             <i class="fa-solid fa-trash-can"></i>
                         </button>
@@ -626,9 +635,9 @@
                             return s
                                 ? `
                                     <span class="bg-gray-100 text-gray-700 px-2 py-1 rounded-lg text-xs flex items-center border border-gray-200">
-                                        ${s.name}
+                                        ${escapeHtml(s.name)}
                                         <button class="rs-btn ml-2 text-gray-400 hover:text-red-500"
-                                                data-sid="${s._id}">
+                                                data-sid="${escapeHtml(s._id)}">
                                             &times;
                                         </button>
                                     </span>
@@ -718,10 +727,13 @@
                 }
             );
 
+            const data = await res.json().catch(() => ({}));
             if (res.ok) {
                 showToast('Updated Successfully');
                 await fetchStudents();
                 await refreshBatchView();
+            } else {
+                showToast(data.message || 'Failed to update batches', 'error');
             }
         }
 
@@ -777,12 +789,19 @@
 
         async function deleteClass(id) {
             if (confirm('Delete class?')) {
-                const res = await fetch(`/api/admin/classes/${id}`, {
-                    method: 'DELETE'
-                });
-                if (res.ok) {
-                    showToast('Deleted');
-                    fetchClasses();
+                try {
+                    const res = await fetch(`/api/admin/classes/${id}`, {
+                        method: 'DELETE'
+                    });
+                    const data = await res.json().catch(() => ({}));
+                    if (res.ok) {
+                        showToast(data.message || 'Class deleted');
+                        fetchClasses();
+                    } else {
+                        showToast(data.message || 'Cannot delete class', 'error');
+                    }
+                } catch (err) {
+                    showToast('Network error', 'error');
                 }
             }
         }
@@ -794,12 +813,12 @@
 
             const res = await fetch('/api/admin/classes');
             const { classes } = await res.json();
-            const cls = classes.find(c => c._id === cid);
+            const cls = (classes || []).find(c => c._id === cid);
             
             const list = document.getElementById('studentsList');
             list.innerHTML = '';
 
-            if (!cls.batches || cls.batches.length === 0) {
+            if (!cls || !cls.batches || cls.batches.length === 0) {
                 list.innerHTML = '<p class="text-center py-10 text-gray-500">No batches or students assigned.</p>';
                 return;
             }
@@ -810,7 +829,7 @@
                 batchSection.innerHTML = `
                     <h4 class="text-sm font-black text-blue-600 uppercase tracking-widest mb-3 flex items-center">
                         <i class="fa-solid fa-layer-group mr-2 opacity-50"></i>
-                        ${batch.name} 
+                        ${escapeHtml(batch.name)} 
                         <span class="ml-2 px-2 py-0.5 bg-blue-100 text-[10px] rounded-full">
                             ${(batch.students || []).length} Students
                         </span>
@@ -827,11 +846,11 @@
                             return `
                                 <div class="flex items-center p-3 bg-gray-50 rounded-xl border border-gray-100 hover:border-blue-200 transition group">
                                     <div class="w-8 h-8 rounded-lg bg-white text-blue-600 flex items-center justify-center font-bold mr-3 shadow-sm border border-gray-100 group-hover:bg-blue-600 group-hover:text-white transition">
-                                        ${s.name ? s.name.charAt(0) : '?'}
+                                        ${escapeHtml(s.name ? s.name.charAt(0) : '?')}
                                     </div>
                                     <div class="min-w-0">
-                                        <p class="font-bold text-gray-900 text-sm truncate">${s.name || 'Unknown Student'}</p>
-                                        <p class="text-[10px] text-gray-400 truncate">${s.email || 'No email'}</p>
+                                        <p class="font-bold text-gray-900 text-sm truncate">${escapeHtml(s.name || 'Unknown Student')}</p>
+                                        <p class="text-[10px] text-gray-400 truncate">${escapeHtml(s.email || 'No email')}</p>
                                     </div>
                                 </div>
                             `;
@@ -865,13 +884,14 @@
                 headers: { 'Content-Type': 'application/json' },
                 body: JSON.stringify(data)
             });
+            const result = await res.json().catch(() => ({}));
 
             if (res.ok) {
                 showToast(id ? 'Updated!' : 'Created!');
                 modalElements.main.classList.add('hidden');
                 fetchClasses();
             } else {
-                showToast('Error - check fields', 'error');
+                showToast(result.message || 'Error - check fields', 'error');
             }
         };
 

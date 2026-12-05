@@ -88,6 +88,13 @@
 
         let allDepartments = [];
 
+        const escapeHtml = (val) => String(val ?? '')
+            .replace(/&/g, '&amp;')
+            .replace(/</g, '&lt;')
+            .replace(/>/g, '&gt;')
+            .replace(/"/g, '&quot;')
+            .replace(/'/g, '&#39;');
+
         /**
          * MODAL ACTIONS
          */
@@ -141,7 +148,7 @@
                 const { users } = await res.json();
                 if (teacherSelect) {
                     teacherSelect.innerHTML = '<option value="">Select a teacher...</option>' + 
-                        users.map(t => `<option value="${t._id}">${t.name} (${t.staffId || 'No ID'})</option>`).join('');
+                        (users || []).map(t => `<option value="${escapeHtml(t._id)}">${escapeHtml(t.name)} (${escapeHtml(t.staffId || 'No ID')})</option>`).join('');
                 }
             } catch (err) {
                 console.error('Failed to fetch teachers', err);
@@ -165,28 +172,32 @@
                 return;
             }
 
-            tableBody.innerHTML = departments.map(d => `
+            tableBody.innerHTML = departments.map(d => {
+                const safeId = escapeHtml(d._id);
+                const hodName = d.headOfDepartment?.name || 'Unassigned';
+                return `
                 <tr class="hover:bg-gray-50 transition border-b border-gray-50 last:border-0">
-                    <td class="px-8 py-5 font-mono font-bold text-blue-600 uppercase tracking-tighter">${d.code}</td>
-                    <td class="px-8 py-5 font-bold text-gray-900">${d.name}</td>
+                    <td class="px-8 py-5 font-mono font-bold text-blue-600 uppercase tracking-tighter">${escapeHtml(d.code)}</td>
+                    <td class="px-8 py-5 font-bold text-gray-900">${escapeHtml(d.name)}</td>
                     <td class="px-8 py-5">
                         <div class="flex items-center gap-2">
                             <div class="w-8 h-8 rounded-lg bg-indigo-50 text-indigo-600 flex items-center justify-center font-bold text-xs border border-indigo-100">
-                                ${(d.headOfDepartment?.name || '?')[0]}
+                                ${escapeHtml((d.headOfDepartment?.name || '?')[0])}
                             </div>
-                            <span class="text-sm font-semibold text-gray-700">${d.headOfDepartment?.name || 'Unassigned'}</span>
+                            <span class="text-sm font-semibold text-gray-700">${escapeHtml(hodName)}</span>
                         </div>
                     </td>
                     <td class="px-8 py-5 text-right whitespace-nowrap">
-                        <button type="button" data-action="edit" data-id="${d._id}" class="text-blue-600 hover:text-blue-800 transition p-2 mr-2">
+                        <button type="button" data-action="edit" data-id="${safeId}" class="text-blue-600 hover:text-blue-800 transition p-2 mr-2">
                             <i class="fa-solid fa-pen-to-square text-xl pointer-events-none"></i>
                         </button>
-                        <button type="button" data-action="delete" data-id="${d._id}" class="text-red-400 hover:text-red-600 transition p-2">
+                        <button type="button" data-action="delete" data-id="${safeId}" class="text-red-400 hover:text-red-600 transition p-2">
                             <i class="fa-solid fa-trash-can text-xl pointer-events-none"></i>
                         </button>
                     </td>
                 </tr>
-            `).join('');
+            `;
+            }).join('');
         }
 
         /**

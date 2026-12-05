@@ -7,6 +7,7 @@ import crypto from 'crypto';
 import { emailTemplates } from '../services/emailTemplates.js';
 import { sanityService } from '../services/sanity.service.js';
 import { NotificationService } from '../services/notification.service.js';
+import { getJwtSecret } from '../middlewares/auth.js';
 
 /**
  * Generate JWT Token
@@ -15,7 +16,7 @@ import { NotificationService } from '../services/notification.service.js';
  * @param expiresIn Token expiration (e.g., '1d', '30d')
  */
 const generateToken = (id: string, role: string, expiresIn: any = '1d') => {
-    return jwt.sign({ id, role }, process.env.JWT_SECRET || 'secret', {
+    return jwt.sign({ id, role }, getJwtSecret(), {
         expiresIn,
     });
 };
@@ -24,7 +25,7 @@ const generateToken = (id: string, role: string, expiresIn: any = '1d') => {
  * Generate Reset Token (Short lived - 1 hour)
  */
 const generateResetToken = (id: string) => {
-    return jwt.sign({ id }, process.env.JWT_SECRET || 'secret', {
+    return jwt.sign({ id }, getJwtSecret(), {
         expiresIn: '1h',
     });
 };
@@ -34,10 +35,21 @@ const generateResetToken = (id: string) => {
  */
 export const signup = async (req: Request, res: Response) => {
     try {
-        console.log(`[Auth] Processing signup for email: ${req.body.email}`);
-        const { name, email, password, phoneNumber, address, role } = req.body;
+        const { name, email, password, phoneNumber, address, role } = req.body || {};
 
-        const sanitizedEmail = email.toLowerCase().trim();
+        // P0 Security Boundary: Public signup NEVER permits privileged roles.
+        if (role !== undefined && role !== null && String(role).trim() !== '' && String(role).trim().toLowerCase() !== 'student') {
+            return res.status(403).json({
+                message: 'Public registration is restricted to student accounts. Contact an administrator for staff or parent accounts.',
+            });
+        }
+
+        if (!name || !email || !password) {
+            return res.status(400).json({ message: 'Name, email, and password are required' });
+        }
+
+        console.log(`[Auth] Processing signup for email: ${email}`);
+        const sanitizedEmail = String(email).toLowerCase().trim();
         const userExists = await User.findOne({ email: sanitizedEmail });
         if (userExists) {
             console.log(`[Auth] Signup failed: User ${sanitizedEmail} already exists`);
@@ -46,13 +58,14 @@ export const signup = async (req: Request, res: Response) => {
 
         const verificationToken = crypto.randomBytes(32).toString('hex');
 
+        // Always hardcode role: 'student' server-side regardless of request payload
         const user = await User.create({
-            name,
+            name: String(name).trim(),
             email: sanitizedEmail,
             password,
             phoneNumber,
             address,
-            role,
+            role: 'student',
             isEmailVerified: false,
             emailVerificationToken: verificationToken,
         });
@@ -311,7 +324,7 @@ export const resetPassword = async (req: Request, res: Response) => {
             return res.status(400).json({ message: 'Password must be at least 6 characters long' });
         }
 
-        const decoded: any = jwt.verify(token as string, process.env.JWT_SECRET || 'secret');
+        const decoded: any = jwt.verify(token as string, getJwtSecret());
         const user = await User.findById(decoded.id);
 
         if (!user) {
@@ -441,7 +454,7 @@ export const requestEmailChange = async (req: Request, res: Response) => {
         const user = await User.findOne({ email, isEmailVerified: true });
         if (!user) return res.status(404).json({ message: 'Verified user not found' });
 
-        const changeToken = jwt.sign({ id: user._id, step: 'intent' }, process.env.JWT_SECRET || 'secret', { expiresIn: '1h' });
+        const changeToken = jwt.sign({ id: user._id, step: 'intent' }, getJwtSecret(), { expiresIn: '1h' });
         const protocol = req.headers['x-forwarded-proto'] || req.protocol;
         const changeUrl = `${protocol}://${req.get('host')}/api/auth/reset-email/${changeToken}`;
 
@@ -466,7 +479,7 @@ export const initiateNewEmailVerification = async (req: Request, res: Response) 
         const { token } = req.params;
         const { newEmail } = req.body;
 
-        const decoded: any = jwt.verify(token as string, process.env.JWT_SECRET || 'secret');
+        const decoded: any = jwt.verify(token as string, getJwtSecret());
         if (decoded.step !== 'intent') return res.status(400).json({ message: 'Invalid token step' });
 
         const existingUser = await User.findOne({ email: newEmail });
@@ -477,7 +490,7 @@ export const initiateNewEmailVerification = async (req: Request, res: Response) 
 
         // Save proposed email temporarily
         user.pendingEmail = newEmail;
-        const finalToken = jwt.sign({ id: user._id, step: 'confirm', newEmail }, process.env.JWT_SECRET || 'secret', { expiresIn: '1h' });
+        const finalToken = jwt.sign({ id: user._id, step: 'confirm', newEmail }, getJwtSecret(), { expiresIn: '1h' });
         await user.save();
 
         const protocol = req.headers['x-forwarded-proto'] || req.protocol;
@@ -502,7 +515,7 @@ export const initiateNewEmailVerification = async (req: Request, res: Response) 
 export const confirmEmailChange = async (req: Request, res: Response) => {
     try {
         const { token } = req.params;
-        const decoded: any = jwt.verify(token as string, process.env.JWT_SECRET || 'secret');
+        const decoded: any = jwt.verify(token as string, getJwtSecret());
         if (decoded.step !== 'confirm') return res.status(400).send('<h1>Invalid link</h1>');
 
         const user = await User.findById(decoded.id);

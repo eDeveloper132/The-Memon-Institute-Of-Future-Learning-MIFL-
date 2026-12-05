@@ -147,6 +147,9 @@ export interface GradeEmailData {
 export interface FinanceEmailData {
     description?: string;
     amount?: number | string;
+    totalAmount?: number | string;
+    cumulativePaid?: number | string;
+    remainingBalance?: number | string;
     dueDate?: string | Date;
     status?: string;
     paidDate?: string | Date;
@@ -459,6 +462,7 @@ export const emailTemplates = {
      */
     financeAlert: (type: string, data: FinanceEmailData = {}, role?: string, baseUrl?: string) => {
         const isPaid = data.status === 'paid';
+        const isPartial = data.status === 'partially_paid';
         const isOverdue = data.status === 'overdue';
         const accent = isPaid ? successColor : isOverdue ? dangerColor : warningColor;
 
@@ -469,9 +473,11 @@ export const emailTemplates = {
             bodyHtml: `
                 <p>${isPaid
                     ? 'Thank you! Your fee payment has been recorded on the MIFL portal.'
-                    : isOverdue
-                        ? 'This is a reminder that a fee voucher is overdue. Please settle the balance at your earliest convenience.'
-                        : 'A financial update has been recorded on your MIFL account.'}</p>
+                    : isPartial
+                        ? 'Thank you! A partial fee installment has been recorded on your MIFL account.'
+                        : isOverdue
+                            ? 'This is a reminder that a fee voucher is overdue. Please settle the balance at your earliest convenience.'
+                            : 'A financial update has been recorded on your MIFL account.'}</p>
 
                 ${data.studentName ? `
                     <span class="field-label">Student</span>
@@ -482,8 +488,18 @@ export const emailTemplates = {
                 <div class="field-value">${escapeHtml(data.description || type)}</div>
 
                 ${data.amount !== undefined && data.amount !== null ? `
-                    <span class="field-label">Amount</span>
+                    <span class="field-label">${isPartial ? 'Installment Recorded' : 'Amount'}</span>
                     <div class="field-value">PKR ${formatAmount(data.amount)}</div>
+                ` : ''}
+
+                ${data.cumulativePaid !== undefined && data.cumulativePaid !== null && data.totalAmount !== undefined && data.totalAmount !== null ? `
+                    <span class="field-label">Cumulative Paid</span>
+                    <div class="field-value">PKR ${formatAmount(data.cumulativePaid)} / PKR ${formatAmount(data.totalAmount)}</div>
+                ` : ''}
+
+                ${data.remainingBalance !== undefined && data.remainingBalance !== null ? `
+                    <span class="field-label">Remaining Balance</span>
+                    <div class="field-value" style="color: ${Number(data.remainingBalance) > 0 ? warningColor : successColor};">PKR ${formatAmount(data.remainingBalance)}</div>
                 ` : ''}
 
                 ${data.dueDate && !isPaid ? `

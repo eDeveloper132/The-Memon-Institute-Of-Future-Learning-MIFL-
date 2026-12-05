@@ -20,13 +20,15 @@ export class RoleService {
 
         const session = await mongoose.startSession();
         session.startTransaction();
+        let committed = false;
+        let oldRole: UserRole | undefined;
 
         try {
             // 1. Fetch user to get old role
             const user = await User.findById(userId).session(session);
             if (!user) throw new Error('User not found');
 
-            const oldRole = user.role;
+            oldRole = user.role;
 
             if (oldRole === newRole) {
                 await session.abortTransaction();
@@ -51,9 +53,20 @@ export class RoleService {
 
             // 4. Commit transaction
             await session.commitTransaction();
+            committed = true;
             console.log(chalk.green(`[Role Service] Transitioned user ${userId} from ${oldRole} to ${newRole}`));
+        } catch (error: any) {
+            if (!committed) {
+                await session.abortTransaction();
+            }
+            console.error(chalk.red('[Role Service] Transition failed:'), error);
+            throw error;
+        } finally {
+            session.endSession();
+        }
 
-            // 5. Notify user (outside transaction to avoid blocking)
+        // 5. Notify user AFTER commit (best-effort; never fails or triggers rollback of an already-committed role change)
+        try {
             await NotificationService.send({
                 recipient: new mongoose.Types.ObjectId(userId) as any,
                 type: 'SYSTEM',
@@ -62,13 +75,8 @@ export class RoleService {
                 data: { template: 'account', oldRole, newRole, trigger },
                 priority: 'high'
             });
-
-        } catch (error: any) {
-            await session.abortTransaction();
-            console.error(chalk.red('[Role Service] Transition failed:'), error);
-            throw error;
-        } finally {
-            session.endSession();
+        } catch (notifyErr) {
+            console.error(chalk.yellow('[Role Service] Post-commit notification failed (role change preserved):'), notifyErr);
         }
     }
 }

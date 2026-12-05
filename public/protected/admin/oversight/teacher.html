@@ -46,6 +46,13 @@
         import { showToast } from '/components/ui-components.js?v=1.6';
         import { injectOversightHeader } from './header.js';
 
+        const escapeHtml = (val) => String(val ?? '')
+            .replace(/&/g, '&amp;')
+            .replace(/</g, '&lt;')
+            .replace(/>/g, '&gt;')
+            .replace(/"/g, '&quot;')
+            .replace(/'/g, '&#39;');
+
         const params = new URLSearchParams(window.location.search);
         const teacherId = params.get('id');
 
@@ -56,19 +63,19 @@
             }
 
             try {
-                const res = await fetch(`/api/admin/oversight/teacher/${teacherId}`);
-                if (!res.ok) throw new Error('Failed to fetch data');
+                const res = await fetch(`/api/admin/oversight/teacher/${encodeURIComponent(teacherId)}`);
+                const data = await res.json().catch(() => ({}));
+                if (!res.ok) throw new Error(data.message || 'Failed to fetch data');
                 
-                const data = await res.json();
                 renderOversight(data);
             } catch (err) {
                 console.error(err);
-                showToast('Failed to load oversight data', 'error');
+                showToast(err.message || 'Failed to load oversight data', 'error');
             }
         }
 
         function renderOversight(data) {
-            const { teacher, stats, classes, courses } = data;
+            const { teacher, stats, classes = [], courses = [] } = data;
             
             injectOversightHeader('Teacher', teacher.name);
             document.getElementById('teacherName').textContent = teacher.name;
@@ -86,8 +93,8 @@
                 classesList.innerHTML = classes.map(c => `
                     <div class="p-4 bg-gray-50 rounded-xl border border-gray-100 flex justify-between items-center">
                         <div>
-                            <p class="font-bold text-gray-900">${c.name} - ${c.section}</p>
-                            <p class="text-xs text-gray-500">Grade ${c.gradeLevel} • ${c.students.length} Students</p>
+                            <p class="font-bold text-gray-900">${escapeHtml(c.name)} - ${escapeHtml(c.section || 'N/A')}</p>
+                            <p class="text-xs text-gray-500">Grade ${escapeHtml(c.gradeLevel)} • ${(c.students || []).length} Students</p>
                         </div>
                         <span class="text-xs font-bold text-blue-600">Active</span>
                     </div>
@@ -101,7 +108,7 @@
             } else {
                 coursesList.innerHTML = courses.map(c => `
                     <div class="p-4 bg-gray-50 rounded-xl border border-gray-100">
-                        <p class="font-bold text-gray-900">${c.title}</p>
+                        <p class="font-bold text-gray-900">${escapeHtml(c.title)}</p>
                         <p class="text-xs text-gray-500">${c.batches?.length || 0} active batches</p>
                     </div>
                 `).join('');

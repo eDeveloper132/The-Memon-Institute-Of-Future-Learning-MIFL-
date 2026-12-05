@@ -5,6 +5,7 @@ const feeSchema = new Schema<IFee>(
     {
         student: { type: Schema.Types.ObjectId, ref: 'User', required: true },
         amount: { type: Number, required: true },
+        paidAmount: { type: Number, min: 0, default: 0 },
         type: { type: String, required: true },
         dueDate: { type: Date, required: true },
         status: {

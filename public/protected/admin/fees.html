@@ -18,8 +18,11 @@
                 <h2 class="text-3xl font-bold text-gray-900">Financial Oversight</h2>
                 <p class="text-gray-500 mt-2">Track pending student fees and record payments.</p>
             </div>
-            <div class="flex gap-4">
-                <button id="sendOverdueAlertsBtn" class="bg-red-50 text-red-600 px-6 py-2 rounded-lg font-bold hover:bg-red-100 transition">
+            <div class="flex gap-3 flex-wrap">
+                <button id="openGenerateFeeBtn" type="button" class="bg-blue-600 text-white px-5 py-2 rounded-lg font-bold hover:bg-blue-700 transition shadow-sm">
+                    <i class="fa-solid fa-plus mr-2"></i>Generate Voucher(s)
+                </button>
+                <button id="sendOverdueAlertsBtn" type="button" class="bg-red-50 text-red-600 px-5 py-2 rounded-lg font-bold hover:bg-red-100 transition">
                     <i class="fa-solid fa-envelope mr-2"></i>Send Overdue Alerts
                 </button>
             </div>
@@ -27,8 +30,8 @@
 
         <div class="grid grid-cols-1 md:grid-cols-3 gap-6 mb-8">
             <ui-card id="totalPendingCard" title="Total Outstanding" value="..." color="red"></ui-card>
-            <ui-card id="paidThisMonthCard" title="Collected (Month)" value="PKR 0" color="green"></ui-card>
-            <ui-card id="overdueCountCard" title="Overdue Accounts" value="0" color="orange"></ui-card>
+            <ui-card id="paidThisMonthCard" title="Collected (Month)" value="..." color="green"></ui-card>
+            <ui-card id="overdueCountCard" title="Overdue Vouchers" value="..." color="orange"></ui-card>
         </div>
 
         <!-- Fees Table -->
@@ -37,6 +40,7 @@
                 <thead class="bg-gray-50 border-b border-gray-200">
                     <tr>
                         <th class="px-6 py-4 text-sm font-semibold text-gray-700">Student</th>
+                        <th class="px-6 py-4 text-sm font-semibold text-gray-700">Fee Type</th>
                         <th class="px-6 py-4 text-sm font-semibold text-gray-700">Amount</th>
                         <th class="px-6 py-4 text-sm font-semibold text-gray-700">Due Date</th>
                         <th class="px-6 py-4 text-sm font-semibold text-gray-700">Status</th>
@@ -45,7 +49,7 @@
                 </thead>
                 <tbody id="feeTableBody" class="divide-y divide-gray-200">
                     <tr>
-                        <td colspan="5" class="px-6 py-10 text-center">
+                        <td colspan="6" class="px-6 py-10 text-center">
                             <ui-spinner text="Fetching financial records..."></ui-spinner>
                         </td>
                     </tr>
@@ -54,77 +58,332 @@
         </div>
     </main>
 
+    <!-- Generate Fee Voucher Modal -->
+    <div id="generateFeeModal" class="fixed inset-0 bg-black/50 hidden z-[2000] items-center justify-center p-4">
+        <div class="bg-white rounded-2xl shadow-2xl w-full max-w-lg overflow-hidden">
+            <div class="px-6 py-4 bg-blue-600 text-white flex justify-between items-center">
+                <h3 class="text-lg font-bold">Generate Fee Voucher(s)</h3>
+                <button type="button" id="closeGenerateFeeModal" class="text-2xl leading-none hover:opacity-75">&times;</button>
+            </div>
+            <form id="generateFeeForm" class="p-6 space-y-4">
+                <div>
+                    <label class="block text-xs font-bold text-gray-600 uppercase mb-1">Target Cohort</label>
+                    <select id="feeTargetMode" class="w-full px-3 py-2 border border-gray-200 rounded-xl text-sm font-medium bg-gray-50">
+                        <option value="student">Single Student</option>
+                        <option value="class">Specific Class</option>
+                        <option value="all">All Active Students</option>
+                    </select>
+                </div>
+                <div id="feeStudentWrap">
+                    <label class="block text-xs font-bold text-gray-600 uppercase mb-1">Select Student</label>
+                    <select id="feeStudentSelect" class="w-full px-3 py-2 border border-gray-200 rounded-xl text-sm bg-white">
+                        <option value="">Loading students...</option>
+                    </select>
+                </div>
+                <div id="feeClassWrap" class="hidden">
+                    <label class="block text-xs font-bold text-gray-600 uppercase mb-1">Select Class</label>
+                    <select id="feeClassSelect" class="w-full px-3 py-2 border border-gray-200 rounded-xl text-sm bg-white">
+                        <option value="">Loading classes...</option>
+                    </select>
+                </div>
+                <div class="grid grid-cols-2 gap-4">
+                    <div>
+                        <label class="block text-xs font-bold text-gray-600 uppercase mb-1">Fee Type</label>
+                        <input type="text" id="feeTypeInput" required placeholder="e.g., Monthly Tuition" class="w-full px-3 py-2 border border-gray-200 rounded-xl text-sm">
+                    </div>
+                    <div>
+                        <label class="block text-xs font-bold text-gray-600 uppercase mb-1">Amount (PKR)</label>
+                        <input type="number" id="feeAmountInput" required min="1" step="1" placeholder="5000" class="w-full px-3 py-2 border border-gray-200 rounded-xl text-sm">
+                    </div>
+                </div>
+                <div>
+                    <label class="block text-xs font-bold text-gray-600 uppercase mb-1">Due Date</label>
+                    <input type="date" id="feeDueDateInput" required class="w-full px-3 py-2 border border-gray-200 rounded-xl text-sm">
+                </div>
+                <div>
+                    <label class="block text-xs font-bold text-gray-600 uppercase mb-1">Remarks (Optional)</label>
+                    <input type="text" id="feeRemarksInput" placeholder="Billing notes..." class="w-full px-3 py-2 border border-gray-200 rounded-xl text-sm">
+                </div>
+                <div class="pt-2 flex gap-3">
+                    <button type="button" id="cancelGenerateFeeBtn" class="flex-1 py-2.5 bg-gray-100 text-gray-700 rounded-xl font-bold text-sm hover:bg-gray-200 transition">Cancel</button>
+                    <button type="submit" id="submitGenerateFeeBtn" class="flex-1 py-2.5 bg-blue-600 text-white rounded-xl font-bold text-sm hover:bg-blue-700 transition">Generate</button>
+                </div>
+            </form>
+        </div>
+    </div>
+
+    <!-- Record Payment Modal (Supports Full Settlement & Cumulative Partial Installments) -->
+    <div id="recordPaymentModal" class="fixed inset-0 bg-black/50 hidden z-[2000] items-center justify-center p-4">
+        <div class="bg-white rounded-2xl shadow-2xl w-full max-w-md overflow-hidden">
+            <div class="px-6 py-4 bg-green-600 text-white flex justify-between items-center">
+                <h3 class="text-lg font-bold">Record Fee Payment</h3>
+                <button type="button" id="closeRecordPaymentModal" class="text-2xl leading-none hover:opacity-75">&times;</button>
+            </div>
+            <form id="recordPaymentForm" class="p-6 space-y-4">
+                <input type="hidden" id="payFeeIdInput">
+                <div class="p-4 rounded-xl bg-gray-50 border border-gray-200 text-sm space-y-1">
+                    <div class="font-bold text-gray-900" id="paySummaryStudent">Student</div>
+                    <div class="text-xs text-gray-600" id="paySummaryMeta">Voucher details</div>
+                </div>
+                <div class="grid grid-cols-2 gap-4">
+                    <div>
+                        <label class="block text-xs font-bold text-gray-600 uppercase mb-1">Installment Amount (PKR)</label>
+                        <input type="number" id="payAmountInput" required min="1" step="1" class="w-full px-3 py-2 border border-gray-200 rounded-xl text-sm font-bold">
+                        <p class="text-[11px] text-gray-500 mt-1" id="payRemainingHint">Enter full or partial amount</p>
+                    </div>
+                    <div>
+                        <label class="block text-xs font-bold text-gray-600 uppercase mb-1">Payment Method</label>
+                        <select id="payMethodSelect" class="w-full px-3 py-2 border border-gray-200 rounded-xl text-sm bg-white">
+                            <option value="cash">Cash</option>
+                            <option value="card">Card</option>
+                            <option value="online">Online / Bank Transfer</option>
+                        </select>
+                    </div>
+                </div>
+                <div>
+                    <label class="block text-xs font-bold text-gray-600 uppercase mb-1">Transaction / Receipt Ref (Optional)</label>
+                    <input type="text" id="payTxnInput" placeholder="e.g., TXN-2026-001" class="w-full px-3 py-2 border border-gray-200 rounded-xl text-sm">
+                </div>
+                <div>
+                    <label class="block text-xs font-bold text-gray-600 uppercase mb-1">Remarks (Optional)</label>
+                    <input type="text" id="payRemarksInput" placeholder="Installment notes..." class="w-full px-3 py-2 border border-gray-200 rounded-xl text-sm">
+                </div>
+                <div class="pt-2 flex gap-3">
+                    <button type="button" id="cancelRecordPaymentBtn" class="flex-1 py-2.5 bg-gray-100 text-gray-700 rounded-xl font-bold text-sm hover:bg-gray-200 transition">Cancel</button>
+                    <button type="submit" id="submitRecordPaymentBtn" class="flex-1 py-2.5 bg-green-600 text-white rounded-xl font-bold text-sm hover:bg-green-700 transition">Confirm Payment</button>
+                </div>
+            </form>
+        </div>
+    </div>
+
     <script type="module">
         import { showToast } from '/components/ui-components.js?v=1.6';
 
         const tableBody = document.getElementById('feeTableBody');
+        const genModal = document.getElementById('generateFeeModal');
+        const genForm = document.getElementById('generateFeeForm');
+        const targetModeSelect = document.getElementById('feeTargetMode');
+        const studentWrap = document.getElementById('feeStudentWrap');
+        const classWrap = document.getElementById('feeClassWrap');
+        const studentSelect = document.getElementById('feeStudentSelect');
+        const classSelect = document.getElementById('feeClassSelect');
+        const payModal = document.getElementById('recordPaymentModal');
+        const payForm = document.getElementById('recordPaymentForm');
+        let currentFeesList = [];
+
+        function escapeHtml(val) {
+            return String(val ?? '')
+                .replace(/&/g, '&amp;')
+                .replace(/</g, '&lt;')
+                .replace(/>/g, '&gt;')
+                .replace(/"/g, '&quot;')
+                .replace(/'/g, '&#39;');
+        }
+
+        async function loadCohortOptions() {
+            try {
+                const [stuRes, clsRes] = await Promise.all([
+                    fetch('/api/admin/users?role=student'),
+                    fetch('/api/admin/classes')
+                ]);
+                if (stuRes.ok) {
+                    const { users } = await stuRes.json();
+                    studentSelect.innerHTML = '<option value="">Choose a student...</option>' +
+                        (users || []).map(u => `<option value="${escapeHtml(u._id)}">${escapeHtml(u.name)} (${escapeHtml(u.email)})</option>`).join('');
+                }
+                if (clsRes.ok) {
+                    const { classes } = await clsRes.json();
+                    classSelect.innerHTML = '<option value="">Choose a class...</option>' +
+                        (classes || []).map(c => `<option value="${escapeHtml(c._id)}">${escapeHtml(c.name)} (${escapeHtml(c.section || '')})</option>`).join('');
+                }
+            } catch (err) {
+                console.error('Failed to load fee cohort options:', err);
+            }
+        }
+
+        function syncTargetModeUI() {
+            const mode = targetModeSelect.value;
+            studentWrap.classList.toggle('hidden', mode !== 'student');
+            classWrap.classList.toggle('hidden', mode !== 'class');
+            studentSelect.required = mode === 'student';
+            classSelect.required = mode === 'class';
+        }
+        targetModeSelect?.addEventListener('change', syncTargetModeUI);
+
+        document.getElementById('openGenerateFeeBtn')?.addEventListener('click', () => {
+            genForm.reset();
+            syncTargetModeUI();
+            genModal.classList.remove('hidden');
+            genModal.classList.add('flex');
+        });
+        const closeGenModal = () => {
+            genModal.classList.add('hidden');
+            genModal.classList.remove('flex');
+        };
+        document.getElementById('closeGenerateFeeModal')?.addEventListener('click', closeGenModal);
+        document.getElementById('cancelGenerateFeeBtn')?.addEventListener('click', closeGenModal);
+
+        genForm?.addEventListener('submit', async (e) => {
+            e.preventDefault();
+            const submitBtn = document.getElementById('submitGenerateFeeBtn');
+            const mode = targetModeSelect.value;
+            const payload = {
+                type: document.getElementById('feeTypeInput').value.trim(),
+                amount: Number(document.getElementById('feeAmountInput').value),
+                dueDate: document.getElementById('feeDueDateInput').value,
+                remarks: document.getElementById('feeRemarksInput').value.trim() || undefined,
+            };
+            if (mode === 'student') payload.studentId = studentSelect.value;
+            if (mode === 'class') payload.classId = classSelect.value;
+
+            submitBtn.disabled = true;
+            submitBtn.textContent = 'Generating...';
+            try {
+                const res = await fetch('/api/admin/fees/generate', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify(payload)
+                });
+                const data = await res.json().catch(() => ({}));
+                if (!res.ok) throw new Error(data.message || 'Failed to generate voucher(s)');
+                showToast(data.message || 'Fee voucher(s) generated!', 'success');
+                closeGenModal();
+                fetchFees();
+            } catch (err) {
+                showToast(err.message || 'Failed to generate voucher(s)', 'error');
+            } finally {
+                submitBtn.disabled = false;
+                submitBtn.textContent = 'Generate';
+            }
+        });
 
         async function fetchFees() {
             try {
                 const res = await fetch('/api/admin/fees');
-                const { pending } = await res.json();
-                renderFees(pending);
-                
-                const total = pending.reduce((sum, f) => sum + f.amount, 0);
-                document.getElementById('totalPendingCard').setAttribute('value', `PKR ${total.toLocaleString()}`);
-                document.getElementById('overdueCountCard').setAttribute('value', pending.length);
+                if (!res.ok) throw new Error('Failed to load fees');
+                const { pending, summary } = await res.json();
+                const list = pending || [];
+                currentFeesList = list;
+                renderFees(list);
+
+                const totalPending = summary?.totalPending ?? list.reduce((sum, f) => sum + Math.max(0, Number(f.amount || 0) - Number(f.paidAmount || 0)), 0);
+                const collectedThisMonth = summary?.collectedThisMonth ?? 0;
+                const overdueCount = summary?.overdueCount ?? list.filter(f => f.status === 'overdue' || new Date(f.dueDate) < new Date()).length;
+
+                document.getElementById('totalPendingCard').setAttribute('value', `PKR ${Number(totalPending).toLocaleString()}`);
+                document.getElementById('paidThisMonthCard').setAttribute('value', `PKR ${Number(collectedThisMonth).toLocaleString()}`);
+                document.getElementById('overdueCountCard').setAttribute('value', overdueCount);
             } catch (err) {
-                tableBody.innerHTML = '<tr><td colspan="5" class="text-center py-10 text-red-500">Failed to load fee records</td></tr>';
+                tableBody.innerHTML = '<tr><td colspan="6" class="text-center py-10 text-red-500">Failed to load fee records</td></tr>';
             }
         }
 
         function renderFees(fees) {
             if (!fees.length) {
-                tableBody.innerHTML = '<tr><td colspan="5" class="text-center py-10 text-gray-500">No pending fees found</td></tr>';
+                tableBody.innerHTML = '<tr><td colspan="6" class="text-center py-10 text-gray-500">No pending fees found</td></tr>';
                 return;
             }
 
-            tableBody.innerHTML = fees.map(f => `
+            const now = new Date();
+            tableBody.innerHTML = fees.map(f => {
+                const faceAmount = Number(f.amount || 0);
+                const paidAmount = Math.max(0, Number(f.paidAmount || 0));
+                const remaining = Math.max(0, faceAmount - paidAmount);
+                const isOverdue = f.status === 'overdue' || (f.dueDate && new Date(f.dueDate) < now);
+                const badgeClass = isOverdue
+                    ? 'bg-red-100 text-red-700'
+                    : (f.status === 'partially_paid' ? 'bg-yellow-100 text-yellow-700' : 'bg-orange-100 text-orange-700');
+                const badgeLabel = isOverdue ? 'overdue' : (f.status || 'unpaid');
+                return `
                 <tr class="hover:bg-gray-50 transition">
                     <td class="px-6 py-4">
-                        <div class="font-bold text-gray-900">${f.student?.name || 'Unknown'}</div>
-                        <div class="text-xs text-gray-500">${f.student?.email || 'N/A'}</div>
+                        <div class="font-bold text-gray-900">${escapeHtml(f.student?.name || 'Unknown')}</div>
+                        <div class="text-xs text-gray-500">${escapeHtml(f.student?.email || 'N/A')}</div>
                     </td>
-                    <td class="px-6 py-4 font-bold text-gray-900">PKR ${f.amount.toLocaleString()}</td>
+                    <td class="px-6 py-4 text-sm font-medium text-gray-700">${escapeHtml(f.type || 'Tuition')}</td>
+                    <td class="px-6 py-4">
+                        <div class="font-bold text-gray-900">PKR ${remaining.toLocaleString()} due</div>
+                        ${paidAmount > 0 ? `<div class="text-xs text-gray-500">Paid PKR ${paidAmount.toLocaleString()} / ${faceAmount.toLocaleString()}</div>` : ''}
+                    </td>
                     <td class="px-6 py-4 text-sm text-gray-600">${new Date(f.dueDate).toLocaleDateString()}</td>
                     <td class="px-6 py-4">
-                        <span class="px-2 py-1 rounded-full text-[10px] font-bold uppercase bg-red-100 text-red-700">
-                            ${f.status}
+                        <span class="px-2 py-1 rounded-full text-[10px] font-bold uppercase ${badgeClass}">
+                            ${escapeHtml(badgeLabel)}
                         </span>
                     </td>
                     <td class="px-6 py-4 text-right">
-                        <button data-fee-id="${f._id}" class="record-payment-btn bg-green-600 text-white px-3 py-1 rounded text-xs font-bold hover:bg-green-700 transition">Record Payment</button>
+                        <button type="button" data-fee-id="${escapeHtml(f._id)}" class="record-payment-btn bg-green-600 text-white px-3 py-1 rounded text-xs font-bold hover:bg-green-700 transition">Record Payment</button>
                     </td>
                 </tr>
-            `).join('');
+            `;
+            }).join('');
         }
 
-        // Wire Record Payment button (CSP-safe event delegation)
-        tableBody.addEventListener('click', async (e) => {
+        const closePayModal = () => {
+            payModal.classList.add('hidden');
+            payModal.classList.remove('flex');
+        };
+        document.getElementById('closeRecordPaymentModal')?.addEventListener('click', closePayModal);
+        document.getElementById('cancelRecordPaymentBtn')?.addEventListener('click', closePayModal);
+
+        // Open Record Payment Modal (supports full settlement or partial installment)
+        tableBody.addEventListener('click', (e) => {
             const btn = e.target.closest('.record-payment-btn');
             if (!btn) return;
 
             const feeId = btn.getAttribute('data-fee-id');
-            if (!feeId || !confirm('Mark this fee voucher as PAID and email a payment receipt to the student and parent?')) return;
+            const fee = currentFeesList.find(item => String(item._id) === String(feeId));
+            if (!fee) return;
 
-            const originalText = btn.textContent;
-            btn.disabled = true;
-            btn.textContent = 'Recording...';
+            const faceAmount = Number(fee.amount || 0);
+            const paidAmount = Math.max(0, Number(fee.paidAmount || 0));
+            const remaining = Math.max(0, faceAmount - paidAmount);
+
+            payForm.reset();
+            document.getElementById('payFeeIdInput').value = fee._id;
+            document.getElementById('paySummaryStudent').textContent = fee.student?.name || 'Student';
+            document.getElementById('paySummaryMeta').textContent =
+                `${fee.type || 'Tuition'} • Total: PKR ${faceAmount.toLocaleString()} • Paid: PKR ${paidAmount.toLocaleString()} • Remaining: PKR ${remaining.toLocaleString()}`;
+            const amountInput = document.getElementById('payAmountInput');
+            amountInput.value = String(remaining);
+            amountInput.max = String(remaining);
+            document.getElementById('payRemainingHint').textContent =
+                `Max remaining balance: PKR ${remaining.toLocaleString()}`;
+
+            payModal.classList.remove('hidden');
+            payModal.classList.add('flex');
+        });
+
+        payForm?.addEventListener('submit', async (e) => {
+            e.preventDefault();
+            const feeId = document.getElementById('payFeeIdInput').value;
+            const submitBtn = document.getElementById('submitRecordPaymentBtn');
+            const payload = {
+                paymentAmount: Number(document.getElementById('payAmountInput').value),
+                paymentMethod: document.getElementById('payMethodSelect').value,
+                transactionId: document.getElementById('payTxnInput').value.trim() || undefined,
+                remarks: document.getElementById('payRemarksInput').value.trim() || undefined,
+            };
+
+            submitBtn.disabled = true;
+            submitBtn.textContent = 'Recording...';
 
             try {
-                const res = await fetch(`/api/admin/fees/${feeId}/pay`, {
+                const res = await fetch(`/api/admin/fees/${encodeURIComponent(feeId)}/pay`, {
                     method: 'PATCH',
                     headers: { 'Content-Type': 'application/json' },
-                    body: JSON.stringify({ paymentMethod: 'cash' })
+                    body: JSON.stringify(payload)
                 });
-                const data = await res.json();
+                const data = await res.json().catch(() => ({}));
                 if (!res.ok) throw new Error(data.message || 'Failed to record payment');
-                showToast('Payment recorded and receipt emailed!');
+                showToast(data.message || 'Payment recorded and receipt emailed!', 'success');
+                closePayModal();
                 fetchFees();
             } catch (err) {
                 showToast(err.message || 'Failed to record payment', 'error');
-                btn.disabled = false;
-                btn.textContent = originalText;
+            } finally {
+                submitBtn.disabled = false;
+                submitBtn.textContent = 'Confirm Payment';
             }
         });
 
@@ -168,6 +427,7 @@
                 });
                 
                 fetchFees();
+                loadCohortOptions();
             } catch (err) {
                 window.location.href = '/api/auth/login';
             }

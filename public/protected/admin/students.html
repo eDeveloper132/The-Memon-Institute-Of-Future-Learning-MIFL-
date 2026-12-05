@@ -227,6 +227,13 @@
 
         const normalizeId = (id) => id ? String(id) : '';
 
+        const escapeHtml = (val) => String(val ?? '')
+            .replace(/&/g, '&amp;')
+            .replace(/</g, '&lt;')
+            .replace(/>/g, '&gt;')
+            .replace(/"/g, '&quot;')
+            .replace(/'/g, '&#39;');
+
         const safeStudentShortId = (student) => {
             if (student?.studentId) return String(student.studentId).toUpperCase();
             if (student?._id) return String(student._id).slice(-6).toUpperCase();
@@ -295,13 +302,13 @@
             }
 
             try {
-                const res = await fetch(`/api/admin/users/${studentToDeleteId}`, { method: 'DELETE' });
+                const res = await fetch(`/api/admin/users/${encodeURIComponent(studentToDeleteId)}`, { method: 'DELETE' });
+                const data = await res.json().catch(() => ({}));
                 if (res.ok) {
-                    showToast('Student successfully removed');
+                    showToast(data.message || 'Student successfully removed');
                     closeModal('deleteStudentModal');
                     await fetchStudents();
                 } else {
-                    const data = await res.json();
                     showToast(data.message || 'Deletion failed', 'error');
                 }
             } catch (err) {
@@ -380,7 +387,7 @@
                         <td class="px-6 py-4">
                             <div class="flex items-center">
                                 <div class="w-12 h-12 rounded-2xl bg-blue-100 text-blue-600 flex items-center justify-center font-bold mr-4 text-xl border border-blue-200 shadow-sm transition-transform group-hover:scale-105 group-hover:shadow-md relative">
-                                    ${(s?.name || '?').charAt(0).toUpperCase()}
+                                    ${escapeHtml((s?.name || '?').charAt(0).toUpperCase())}
                                     ${isVerified ? `
                                         <div class="absolute -right-1 -top-1 w-5 h-5 bg-green-500 text-white rounded-full flex items-center justify-center text-[10px] border-2 border-white shadow-sm" title="Email Verified">
                                             <i class="fa-solid fa-check"></i>
@@ -393,44 +400,44 @@
                                 </div>
                                 <div class="min-w-0">
                                     <div class="font-bold text-gray-900 group-hover:text-blue-600 transition-colors truncate max-w-[200px] flex items-center gap-1.5">
-                                        ${s?.name || 'Unnamed Student'}
+                                        ${escapeHtml(s?.name || 'Unnamed Student')}
                                     </div>
                                     <div class="flex items-center gap-2 mt-0.5">
-                                        <span class="text-[10px] bg-gray-100 text-gray-500 px-1.5 py-0.5 rounded font-mono uppercase tracking-tight font-black border border-gray-200">ID: ${safeStudentShortId(s)}</span>
-                                        <span class="text-[10px] text-gray-400 truncate max-w-[150px]">${s?.email || ''}</span>
+                                        <span class="text-[10px] bg-gray-100 text-gray-500 px-1.5 py-0.5 rounded font-mono uppercase tracking-tight font-black border border-gray-200">ID: ${escapeHtml(safeStudentShortId(s))}</span>
+                                        <span class="text-[10px] text-gray-400 truncate max-w-[150px]">${escapeHtml(s?.email || '')}</span>
                                     </div>
                                 </div>
                             </div>
                         </td>
                         <td class="px-6 py-4">
                             <div class="text-sm font-semibold ${s?.currentClass ? 'text-gray-800' : 'text-gray-400 italic'} truncate max-w-[150px]">
-                                ${className}
+                                ${escapeHtml(className)}
                             </div>
-                            <div class="text-[10px] text-gray-500 uppercase tracking-widest font-black">${classGrade}</div>
+                            <div class="text-[10px] text-gray-500 uppercase tracking-widest font-black">${escapeHtml(classGrade)}</div>
                         </td>
                         <td class="px-6 py-4">
                             <div class="text-sm font-semibold ${s?.parent ? 'text-gray-800' : 'text-gray-400 italic'} truncate max-w-[150px]">
-                                ${parentName}
+                                ${escapeHtml(parentName)}
                             </div>
-                            <div class="text-[10px] text-gray-400 truncate max-w-[150px]">${parentEmail || 'No parent linked'}</div>
+                            <div class="text-[10px] text-gray-400 truncate max-w-[150px]">${escapeHtml(parentEmail || 'No parent linked')}</div>
                         </td>
                         <td class="px-6 py-4 text-center sm:text-left">
                             <span class="inline-block px-3 py-1 rounded-xl text-[9px] font-black uppercase tracking-widest border shadow-sm
                                 ${s?.status === 'active' ? 'bg-green-50 text-green-700 border-green-200' :
                                   s?.status === 'suspended' ? 'bg-yellow-50 text-yellow-700 border-yellow-200' :
                                   'bg-red-50 text-red-700 border-red-200'}">
-                                ${s?.status || 'inactive'}
+                                ${escapeHtml(s?.status || 'inactive')}
                             </span>
                         </td>
                         <td class="px-6 py-4 text-right">
                             <div class="flex justify-end items-center gap-2">
-                                <a href="/protected/admin/oversight/student.html?id=${id}" class="w-10 h-10 flex items-center justify-center text-green-600 hover:bg-green-600 hover:text-white rounded-xl transition-all border border-green-100 hover:border-green-600 shadow-sm hover:shadow active:scale-90" title="View Dashboard" aria-label="View student dashboard">
+                                <a href="/protected/admin/oversight/student.html?id=${encodeURIComponent(id)}" class="w-10 h-10 flex items-center justify-center text-green-600 hover:bg-green-600 hover:text-white rounded-xl transition-all border border-green-100 hover:border-green-600 shadow-sm hover:shadow active:scale-90" title="View Dashboard" aria-label="View student dashboard">
                                     <i class="fa-solid fa-chart-line text-lg"></i>
                                 </a>
-                                <button type="button" data-action="edit" data-id="${id}" class="w-10 h-10 flex items-center justify-center text-blue-500 hover:bg-blue-600 hover:text-white rounded-xl transition-all border border-blue-100 hover:border-blue-600 shadow-sm hover:shadow active:scale-90" title="Edit Profile" aria-label="Edit student">
+                                <button type="button" data-action="edit" data-id="${escapeHtml(id)}" class="w-10 h-10 flex items-center justify-center text-blue-500 hover:bg-blue-600 hover:text-white rounded-xl transition-all border border-blue-100 hover:border-blue-600 shadow-sm hover:shadow active:scale-90" title="Edit Profile" aria-label="Edit student">
                                     <i class="fa-solid fa-pen-to-square pointer-events-none text-lg"></i>
                                 </button>
-                                <button type="button" data-action="delete" data-id="${id}" class="w-10 h-10 flex items-center justify-center text-red-400 hover:bg-red-600 hover:text-white rounded-xl transition-all border border-red-100 hover:border-red-600 shadow-sm hover:shadow active:scale-90" title="Remove Student" aria-label="Delete student">
+                                <button type="button" data-action="delete" data-id="${escapeHtml(id)}" class="w-10 h-10 flex items-center justify-center text-red-400 hover:bg-red-600 hover:text-white rounded-xl transition-all border border-red-100 hover:border-red-600 shadow-sm hover:shadow active:scale-90" title="Remove Student" aria-label="Delete student">
                                     <i class="fa-solid fa-trash-can pointer-events-none text-lg"></i>
                                 </button>
                             </div>

@@ -74,7 +74,16 @@
     </main>
 
     <script type="module">
-        import { showToast } from '/components/ui-components.js';
+        import { showToast } from '/components/ui-components.js?v=1.6';
+
+        function escapeHtml(val) {
+            return String(val ?? '')
+                .replace(/&/g, '&amp;')
+                .replace(/</g, '&lt;')
+                .replace(/>/g, '&gt;')
+                .replace(/"/g, '&quot;')
+                .replace(/'/g, '&#39;');
+        }
 
         async function fetchAdminStats() {
             try {
@@ -130,11 +139,11 @@
                         <div class="flex items-start p-3 ${style.bg} rounded-lg border-l-4 ${style.border} group relative transition-all hover:shadow-sm">
                             <i class="fa-solid ${style.icon} ${style.iconColor} mt-1 mr-4"></i>
                             <div class="flex-1 pr-6">
-                                <p class="text-xs font-black uppercase tracking-widest ${style.iconColor} mb-0.5">${n.type}</p>
-                                <p class="text-sm ${style.text} font-bold leading-tight">${n.title}</p>
-                                <p class="text-xs ${style.text} opacity-80 mt-1">${n.content}</p>
+                                <p class="text-xs font-black uppercase tracking-widest ${style.iconColor} mb-0.5">${escapeHtml(n.type)}</p>
+                                <p class="text-sm ${style.text} font-bold leading-tight">${escapeHtml(n.title)}</p>
+                                <p class="text-xs ${style.text} opacity-80 mt-1">${escapeHtml(n.content)}</p>
                             </div>
-                            <button data-id="${n._id}" class="mark-read-btn absolute top-3 right-3 text-gray-400 hover:text-blue-600 opacity-0 group-hover:opacity-100 transition">
+                            <button data-id="${escapeHtml(n._id)}" class="mark-read-btn absolute top-3 right-3 text-gray-400 hover:text-blue-600 opacity-0 group-hover:opacity-100 transition">
                                 <i class="fa-solid fa-check"></i>
                             </button>
                         </div>
