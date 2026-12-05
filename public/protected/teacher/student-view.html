@@ -54,60 +54,81 @@
         const params = new URLSearchParams(window.location.search);
         const studentId = params.get('studentId');
 
+        function escapeHtml(val) {
+            return String(val ?? '')
+                .replace(/&/g, '&amp;')
+                .replace(/</g, '&lt;')
+                .replace(/>/g, '&gt;')
+                .replace(/"/g, '&quot;')
+                .replace(/'/g, '&#39;');
+        }
+
         async function fetchSummary() {
             if (!studentId) {
                 showToast('Student ID is missing', 'error');
+                document.getElementById('resultsList').innerHTML = '<p class="text-red-500 font-bold">Student ID is missing.</p>';
+                document.getElementById('submissionsList').innerHTML = '<p class="text-red-500 font-bold">Student ID is missing.</p>';
                 return;
             }
 
             try {
-                const res = await fetch(`/api/teacher/students/${studentId}/summary`);
+                const res = await fetch(`/api/teacher/students/${encodeURIComponent(studentId)}/summary`);
                 if (res.ok) {
                     const data = await res.json();
                     renderSummary(data);
                 } else {
-                    showToast('Failed to fetch student summary', 'error');
+                    const err = await res.json().catch(() => ({}));
+                    const msg = err.message || 'Failed to fetch student summary';
+                    showToast(msg, 'error');
+                    document.getElementById('studentName').textContent = 'Unavailable';
+                    document.getElementById('studentEmail').textContent = msg;
+                    document.getElementById('resultsList').innerHTML = `<p class="text-red-500 font-bold">${escapeHtml(msg)}</p>`;
+                    document.getElementById('submissionsList').innerHTML = `<p class="text-red-500 font-bold">${escapeHtml(msg)}</p>`;
                 }
             } catch (err) {
                 console.error(err);
+                showToast('Network error loading student summary', 'error');
             }
         }
 
         function renderSummary(data) {
-            document.getElementById('studentName').textContent = data.student.name;
-            document.getElementById('studentEmail').textContent = data.student.email;
+            document.getElementById('studentName').textContent = data.student?.name || 'Student';
+            document.getElementById('studentEmail').textContent = data.student?.email || '';
 
-            document.getElementById('attendanceCard').setAttribute('value', data.attendancePercentage);
-            document.getElementById('gradeCard').setAttribute('value', data.recentGrades.length);
-            document.getElementById('submissionCard').setAttribute('value', data.submissions.length);
+            const recentGrades = data.recentGrades || [];
+            const submissions = data.submissions || [];
+
+            document.getElementById('attendanceCard').setAttribute('value', data.attendancePercentage ?? 'N/A');
+            document.getElementById('gradeCard').setAttribute('value', recentGrades.length);
+            document.getElementById('submissionCard').setAttribute('value', submissions.length);
 
             const resultsList = document.getElementById('resultsList');
-            if (data.recentGrades.length === 0) {
+            if (recentGrades.length === 0) {
                 resultsList.innerHTML = '<p class="text-gray-500 italic">No exam results recorded.</p>';
             } else {
-                resultsList.innerHTML = data.recentGrades.map(g => `
+                resultsList.innerHTML = recentGrades.map(g => `
                     <div class="p-4 bg-gray-50 rounded-lg flex justify-between items-center">
                         <div>
-                            <p class="font-bold text-gray-800">${g.exam.title}</p>
-                            <p class="text-sm text-gray-500">${g.exam.course.title}</p>
+                            <p class="font-bold text-gray-800">${escapeHtml(g.exam?.title || 'Exam')}</p>
+                            <p class="text-sm text-gray-500">${escapeHtml(g.exam?.course?.title || 'Course')}</p>
                         </div>
-                        <p class="text-xl font-bold text-blue-600">${g.obtainedMarks}/${g.exam.maxMarks}</p>
+                        <p class="text-xl font-bold text-blue-600">${escapeHtml(g.obtainedMarks)}/${escapeHtml(g.exam?.maxMarks ?? 100)}</p>
                     </div>
                 `).join('');
             }
 
             const submissionsList = document.getElementById('submissionsList');
-            if (data.submissions.length === 0) {
+            if (submissions.length === 0) {
                 submissionsList.innerHTML = '<p class="text-gray-500 italic">No assignments submitted.</p>';
             } else {
-                submissionsList.innerHTML = data.submissions.map(s => `
+                submissionsList.innerHTML = submissions.map(s => `
                     <div class="p-4 bg-gray-50 rounded-lg flex justify-between items-center">
                         <div>
-                            <p class="font-bold text-gray-800">${s.assignment.title}</p>
+                            <p class="font-bold text-gray-800">${escapeHtml(s.assignment?.title || 'Assignment')}</p>
                             <p class="text-sm text-gray-500">Submitted on ${new Date(s.submittedAt).toLocaleDateString()}</p>
                         </div>
                         <span class="px-2 py-1 rounded text-xs font-bold uppercase ${s.status === 'graded' ? 'bg-green-100 text-green-700' : 'bg-orange-100 text-orange-700'}">
-                            ${s.status}
+                            ${escapeHtml(s.status || 'submitted')}
                         </span>
                     </div>
                 `).join('');

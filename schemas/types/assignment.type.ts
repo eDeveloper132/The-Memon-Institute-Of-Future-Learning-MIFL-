@@ -10,6 +10,7 @@ export interface IAssignment extends Document {
     dueDate: Date;
     maxPoints: number;
     attachments?: string[]; // URLs to files
+    isArchived?: boolean;
     createdAt: Date;
     updatedAt: Date;
 }

@@ -5,6 +5,7 @@ build/
 .env*
 *.log
 *.js
+!jest.config.js
 *.js.map
 *.mjs
 *.mjs.map

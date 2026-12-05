@@ -106,6 +106,15 @@
         let allCourses = [];
         let currentUser = null;
 
+        function escapeHtml(val) {
+            return String(val ?? '')
+                .replace(/&/g, '&amp;')
+                .replace(/</g, '&lt;')
+                .replace(/>/g, '&gt;')
+                .replace(/"/g, '&quot;')
+                .replace(/'/g, '&#39;');
+        }
+
         // Set default date to today
         attendanceDate.value = new Date().toISOString().split('T')[0];
 
@@ -153,7 +162,7 @@
                 const myClasses = data.classes || [];
                 
                 classSelect.innerHTML = '<option value="">Select Class</option>' + 
-                    myClasses.map(c => `<option value="${c._id}">${c.name} (${c.section})</option>`).join('');
+                    myClasses.map(c => `<option value="${escapeHtml(c._id)}">${escapeHtml(c.name)} (${escapeHtml(c.section)})</option>`).join('');
             } catch (err) {
                 console.error('Failed to fetch classes:', err);
                 showToast('Error loading classes', 'error');
@@ -169,7 +178,7 @@
                 allCourses = data.courses || [];
 
                 courseSelect.innerHTML = '<option value="">Select Course</option>' + 
-                    allCourses.map(c => `<option value="${c._id}">${c.title}</option>`).join('');
+                    allCourses.map(c => `<option value="${escapeHtml(c._id)}">${escapeHtml(c.title)}</option>`).join('');
             } catch (err) {
                 console.error('Failed to fetch courses:', err);
                 showToast('Error loading courses', 'error');
@@ -178,7 +187,6 @@
 
         courseSelect.addEventListener('change', () => {
             const courseId = courseSelect.value;
-            console.log('[Attendance] Course selected:', courseId);
             
             if (!courseId) {
                 batchSelect.innerHTML = '<option value="">Select Batch</option>';
@@ -187,15 +195,12 @@
             }
 
             const course = allCourses.find(c => String(c._id) === String(courseId));
-            console.log('[Attendance] Found course object:', course);
 
             if (course && Array.isArray(course.batches) && course.batches.length > 0) {
-                console.log('[Attendance] Populating batches:', course.batches);
                 batchSelect.innerHTML = '<option value="">Select Batch</option>' + 
-                    course.batches.map(b => `<option value="${b._id}">${b.name}</option>`).join('');
+                    course.batches.map(b => `<option value="${escapeHtml(b._id)}">${escapeHtml(b.name)}</option>`).join('');
                 batchSelect.disabled = false;
             } else {
-                console.warn('[Attendance] No batches found for course or batches array is empty.');
                 batchSelect.innerHTML = '<option value="">No Batches Found</option>';
                 batchSelect.disabled = true;
             }
@@ -213,14 +218,14 @@
             studentTableBody.innerHTML = '<tr><td colspan="3" class="px-6 py-20 text-center"><div class="animate-spin rounded-full h-10 w-10 border-4 border-blue-600 border-t-transparent mx-auto"></div></td></tr>';
 
             try {
-                let queryParams = `date=${date}`;
+                let queryParams = `date=${encodeURIComponent(date)}`;
                 let statsParams = '';
                 if (activeMode === 'class') {
-                    queryParams += `&classId=${classId}`;
-                    statsParams = `classId=${classId}`;
+                    queryParams += `&classId=${encodeURIComponent(classId)}`;
+                    statsParams = `classId=${encodeURIComponent(classId)}`;
                 } else {
-                    queryParams += `&courseId=${courseId}&batchId=${batchId}`;
-                    statsParams = `courseId=${courseId}&batchId=${batchId}`;
+                    queryParams += `&courseId=${encodeURIComponent(courseId)}&batchId=${encodeURIComponent(batchId)}`;
+                    statsParams = `courseId=${encodeURIComponent(courseId)}&batchId=${encodeURIComponent(batchId)}`;
                 }
 
                 const [attendanceRes, statsRes] = await Promise.all([
@@ -242,8 +247,9 @@
                     
                     saveAttendanceBtn.classList.remove('hidden');
                 } else {
-                    const err = await attendanceRes.json();
+                    const err = await attendanceRes.json().catch(() => ({}));
                     showToast(err.message || 'Failed to load students', 'error');
+                    studentTableBody.innerHTML = '<tr><td colspan="3" class="px-6 py-10 text-center text-red-500 font-bold">Failed to load attendance roster.</td></tr>';
                 }
             } catch (err) {
                 showToast('Failed to load students', 'error');
@@ -252,13 +258,16 @@
 
         function renderStats(stats) {
             document.getElementById('attendanceSummary').classList.remove('hidden');
-            document.getElementById('totalStudentsCard').setAttribute('value', stats.totalStudents);
-            document.getElementById('avgAttendanceCard').setAttribute('value', stats.avgAttendance);
-            document.getElementById('atRiskCard').setAttribute('value', stats.atRiskCount);
+            document.getElementById('totalStudentsCard').setAttribute('value', stats.totalStudents ?? 0);
+            document.getElementById('avgAttendanceCard').setAttribute('value', stats.avgAttendance ?? 'N/A');
+            document.getElementById('atRiskCard').setAttribute('value', stats.atRiskCount ?? 0);
             
-            // Percentage color logic for avg
-            const avgVal = parseInt(stats.avgAttendance);
-            document.getElementById('avgAttendanceCard').setAttribute('color', avgVal >= 75 ? 'green' : 'orange');
+            const avgVal = parseInt(stats.avgAttendance, 10);
+            if (isNaN(avgVal)) {
+                document.getElementById('avgAttendanceCard').setAttribute('color', 'blue');
+            } else {
+                document.getElementById('avgAttendanceCard').setAttribute('color', avgVal >= 75 ? 'green' : 'orange');
+            }
         }
 
         function renderStudents(students, records, percentages = []) {
@@ -271,30 +280,31 @@
             let todayPresent = 0;
 
             studentTableBody.innerHTML = students.map(student => {
-                const record = records.find(r => String(r.student._id || r.student) === String(student._id));
+                const record = (records || []).find(r => String(r.student?._id || r.student) === String(student._id));
                 const status = record ? record.status : 'present';
                 if (status === 'present') todayPresent++;
 
-                const studentStat = percentages.find(p => String(p.sid) === String(student._id));
-                const overallPct = studentStat ? studentStat.percentage.toFixed(0) + '%' : '100%';
-                const isAtRisk = studentStat && studentStat.percentage < 75;
+                const studentStat = (percentages || []).find(p => String(p.sid) === String(student._id));
+                const hasRecords = studentStat && studentStat.hasRecords !== false && studentStat.percentage !== null && studentStat.percentage !== undefined;
+                const overallPct = hasRecords ? `${Number(studentStat.percentage).toFixed(0)}%` : 'No Records';
+                const isAtRisk = hasRecords && Number(studentStat.percentage) < 75;
 
                 return `
-                    <tr data-student-id="${student._id}" class="hover:bg-gray-50 transition ${isAtRisk ? 'bg-red-50/30' : ''}">
+                    <tr data-student-id="${escapeHtml(student._id)}" class="hover:bg-gray-50 transition ${isAtRisk ? 'bg-red-50/30' : ''}">
                         <td class="px-6 py-4 text-xs font-black text-gray-400 uppercase tracking-tighter">
                             <div class="flex items-center gap-2">
                                 ${isAtRisk ? '<i class="fa-solid fa-triangle-exclamation text-red-500" title="Low Attendance"></i>' : ''}
-                                ${student._id.slice(-8)}
+                                ${escapeHtml(String(student._id || '').slice(-8))}
                             </div>
                         </td>
                         <td class="px-6 py-4">
                             <div class="flex items-center gap-3">
                                 <div>
-                                    <div class="font-bold text-gray-900">${student.name}</div>
-                                    <div class="text-[10px] text-gray-400">${student.email}</div>
+                                    <div class="font-bold text-gray-900">${escapeHtml(student.name)}</div>
+                                    <div class="text-[10px] text-gray-400">${escapeHtml(student.email)}</div>
                                 </div>
                                 <span class="text-[9px] font-black px-2 py-0.5 rounded bg-gray-100 text-gray-500 uppercase tracking-widest">
-                                    Overall: ${overallPct}
+                                    Overall: ${escapeHtml(overallPct)}
                                 </span>
                             </div>
                         </td>
@@ -305,7 +315,7 @@
                                 <option value="late" ${status === 'late' ? 'selected' : ''} class="text-orange-600">Late</option>
                                 <option value="excused" ${status === 'excused' ? 'selected' : ''} class="text-blue-600">Excused</option>
                             </select>
-                            <a href="/protected/teacher/student-view.html?studentId=${student._id}" class="w-8 h-8 flex items-center justify-center rounded-lg bg-gray-50 text-gray-400 hover:text-blue-600 transition" title="View Progress">
+                            <a href="/protected/teacher/student-view.html?studentId=${encodeURIComponent(student._id)}" class="w-8 h-8 flex items-center justify-center rounded-lg bg-gray-50 text-gray-400 hover:text-blue-600 transition" title="View Progress">
                                 <i class="fa-solid fa-chart-line"></i>
                             </a>
                         </td>
@@ -319,6 +329,7 @@
         async function saveAttendance() {
             const classId = classSelect.value;
             const courseId = courseSelect.value;
+            const batchId = batchSelect.value;
             const date = attendanceDate.value;
             const rows = studentTableBody.querySelectorAll('tr[data-student-id]');
             
@@ -335,7 +346,7 @@
                     method: 'POST',
                     headers: { 'Content-Type': 'application/json' },
                     body: JSON.stringify({ 
-                        ...(activeMode === 'class' ? { classId } : { courseId }), 
+                        ...(activeMode === 'class' ? { classId } : { courseId, batchId }), 
                         attendanceData, 
                         date 
                     })
@@ -345,7 +356,7 @@
                     showToast('Attendance recorded successfully');
                     loadStudents(); // Update cards immediately for the current user
                 } else {
-                    const err = await response.json();
+                    const err = await response.json().catch(() => ({}));
                     showToast(err.message || 'Failed to save', 'error');
                 }
             } catch (err) {

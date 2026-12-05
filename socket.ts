@@ -165,11 +165,13 @@ export const setupSocket = (httpServer: any) => {
             if (!trimmedContent && validated.urls.length === 0) return;
 
             try {
-                if (groupId && authRole !== 'admin') {
-                    const isMember = await ChatGroup.exists({ _id: groupId, members: authUserId });
-                    if (!isMember) {
-                        console.warn(chalk.yellow(`[Socket] Denied unauthorized group message by ${authUserId} to group:${groupId}`));
-                        return;
+                if (groupId) {
+                    if (authRole !== 'admin') {
+                        const isMember = await ChatGroup.exists({ _id: groupId, members: authUserId });
+                        if (!isMember) {
+                            console.warn(chalk.yellow(`[Socket] Denied unauthorized group message by ${authUserId} to group:${groupId}`));
+                            return;
+                        }
                     }
                 } else if (receiver) {
                     const allowed = await canDirectMessage(authUserId, authRole, String(receiver));
@@ -183,7 +185,7 @@ export const setupSocket = (httpServer: any) => {
 
                 const created = await Message.create({
                     sender: authUserId,
-                    receiver: receiver || undefined,
+                    receiver: groupId ? undefined : (receiver || undefined),
                     group: groupId || undefined,
                     content: trimmedContent || 'Shared an attachment',
                     attachments: validated.urls,
@@ -214,47 +216,79 @@ export const setupSocket = (httpServer: any) => {
             }
         });
 
-        // Typing Indicators (bound to authenticated userId)
-        socket.on('typing', (data) => {
-            const { receiverId, groupId, userName } = data || {};
-            const payload = { userId: authUserId, userName, groupId };
-            if (groupId) {
-                socket.to(`group:${groupId}`).emit('userTyping', payload);
-            } else if (receiverId) {
-                socket.to(String(receiverId)).emit('userTyping', payload);
+        // Typing Indicators (bound to authenticated userId AND verified group/DM authorization)
+        socket.on('typing', async (data) => {
+            try {
+                const { receiverId, groupId, userName } = data || {};
+                const payload = { userId: authUserId, userName, groupId };
+                if (groupId) {
+                    const hasAccess = authRole === 'admin' || Boolean(await ChatGroup.exists({ _id: groupId, members: authUserId }));
+                    if (!hasAccess) return;
+                    socket.to(`group:${groupId}`).emit('userTyping', payload);
+                } else if (receiverId) {
+                    const allowed = await canDirectMessage(authUserId, authRole, String(receiverId));
+                    if (!allowed) return;
+                    socket.to(String(receiverId)).emit('userTyping', payload);
+                }
+            } catch (err) {
+                console.error(chalk.red('[Socket] typing authorization error:'), err);
             }
         });
 
-        socket.on('stopTyping', (data) => {
-            const { receiverId, groupId } = data || {};
-            const payload = { userId: authUserId, groupId };
-            if (groupId) {
-                socket.to(`group:${groupId}`).emit('userStoppedTyping', payload);
-            } else if (receiverId) {
-                socket.to(String(receiverId)).emit('userStoppedTyping', payload);
+        socket.on('stopTyping', async (data) => {
+            try {
+                const { receiverId, groupId } = data || {};
+                const payload = { userId: authUserId, groupId };
+                if (groupId) {
+                    const hasAccess = authRole === 'admin' || Boolean(await ChatGroup.exists({ _id: groupId, members: authUserId }));
+                    if (!hasAccess) return;
+                    socket.to(`group:${groupId}`).emit('userStoppedTyping', payload);
+                } else if (receiverId) {
+                    const allowed = await canDirectMessage(authUserId, authRole, String(receiverId));
+                    if (!allowed) return;
+                    socket.to(String(receiverId)).emit('userStoppedTyping', payload);
+                }
+            } catch (err) {
+                console.error(chalk.red('[Socket] stopTyping authorization error:'), err);
             }
         });
 
-        // Read Receipts (always enforce authenticated reader)
+        // Read Receipts (always enforce authenticated reader AND group membership / receiver ownership)
         socket.on('messagesRead', async (data) => {
             const { messageIds, groupId } = data || {};
             if (!messageIds || !Array.isArray(messageIds) || messageIds.length === 0) return;
 
             try {
                 if (groupId) {
+                    if (authRole !== 'admin') {
+                        const isMember = await ChatGroup.exists({ _id: groupId, members: authUserId });
+                        if (!isMember) {
+                            console.warn(chalk.yellow(`[Socket] Denied unauthorized group read receipt by ${authUserId} for group:${groupId}`));
+                            return;
+                        }
+                    }
                     await Message.updateMany(
                         { _id: { $in: messageIds }, group: groupId, readBy: { $ne: authUserId } },
                         { $addToSet: { readBy: authUserId } }
                     );
                     io.to(`group:${groupId}`).emit('readReceipt', { messageIds, readBy: authUserId, groupId });
                 } else {
+                    const ownedMessages = await Message.find(
+                        { _id: { $in: messageIds }, receiver: authUserId }
+                    ).select('_id sender');
+                    if (ownedMessages.length === 0) return;
+
+                    const ownedIds = ownedMessages.map((m) => m._id);
                     await Message.updateMany(
-                        { _id: { $in: messageIds }, receiver: authUserId, isRead: false },
+                        { _id: { $in: ownedIds }, receiver: authUserId, isRead: false },
                         { $set: { isRead: true } }
                     );
-                    const sampleMsg = await Message.findById(messageIds[0]);
-                    if (sampleMsg && sampleMsg.sender) {
-                        io.to(sampleMsg.sender.toString()).emit('readReceipt', { messageIds, readBy: authUserId });
+
+                    const senderIds = new Set(
+                        ownedMessages.map((m) => (m.sender ? m.sender.toString() : '')).filter(Boolean)
+                    );
+                    for (const senderId of senderIds) {
+                        io.to(senderId).emit('readReceipt', { messageIds: ownedIds, readBy: authUserId });
                     }
                 }
             } catch (error) {

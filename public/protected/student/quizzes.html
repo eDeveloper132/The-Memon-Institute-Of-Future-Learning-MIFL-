@@ -59,17 +59,34 @@
         const body = document.getElementById('quizBody');
 
         let currentQuiz = null;
+        let loadedQuizzes = [];
         let userAnswers = {};
         let timerInterval = null;
+
+        function escapeHtml(val) {
+            return String(val ?? '')
+                .replace(/&/g, '&amp;')
+                .replace(/</g, '&lt;')
+                .replace(/>/g, '&gt;')
+                .replace(/"/g, '&quot;')
+                .replace(/'/g, '&#39;');
+        }
 
         async function fetchQuizzes() {
             try {
                 const res = await fetch('/api/student/quizzes');
-                if (!res.ok) throw new Error();
+                if (!res.ok) {
+                    if (res.status === 401 || res.status === 403) {
+                        window.location.href = '/api/auth/login';
+                        return;
+                    }
+                    throw new Error();
+                }
                 const { quizzes, attempts } = await res.json();
-                renderQuizzes(quizzes, attempts);
+                loadedQuizzes = quizzes || [];
+                renderQuizzes(loadedQuizzes, attempts || []);
             } catch (err) {
-                grid.innerHTML = '<p class="text-center text-red-500 py-10 font-bold">Failed to load quizzes.</p>';
+                grid.innerHTML = '<p class="col-span-full text-center text-red-500 py-10 font-bold">Failed to load quizzes.</p>';
             }
         }
 
@@ -82,6 +99,9 @@
             grid.innerHTML = quizzes.map(q => {
                 const attempt = attempts.find(a => String(a.quiz) === String(q._id));
                 const isAttempted = !!attempt;
+                const maxPoints = Number(q.maxPoints) > 0
+                    ? Number(q.maxPoints)
+                    : (Array.isArray(q.questions) ? q.questions.reduce((sum, item) => sum + (Number(item?.points) || 1), 0) : 0);
 
                 return `
                     <div class="bg-white p-8 rounded-3xl shadow-sm border border-gray-100 flex flex-col h-full hover:shadow-xl transition group">
@@ -91,20 +111,20 @@
                             </span>
                             <div class="flex items-center gap-1 text-[10px] text-gray-400 font-black uppercase">
                                 <i class="fa-solid fa-clock"></i>
-                                <span>${q.duration || 15} mins</span>
+                                <span>${escapeHtml(q.duration || 15)} mins</span>
                             </div>
                         </div>
-                        <h3 class="text-xl font-bold text-gray-900 mb-1 group-hover:text-blue-600 transition">${q.title}</h3>
-                        <p class="text-gray-500 text-xs font-bold uppercase tracking-tight mb-6">${q.course?.title || 'General'}</p>
+                        <h3 class="text-xl font-bold text-gray-900 mb-1 group-hover:text-blue-600 transition">${escapeHtml(q.title)}</h3>
+                        <p class="text-gray-500 text-xs font-bold uppercase tracking-tight mb-6">${escapeHtml(q.course?.title || 'General')}</p>
                         
                         <div class="mt-auto pt-6 border-t border-gray-50">
                             ${isAttempted ? `
                                 <div class="flex justify-between items-center bg-gray-50 p-3 rounded-xl">
                                     <span class="text-xs text-gray-500 font-bold uppercase tracking-widest">Score</span>
-                                    <span class="text-lg font-black text-blue-600">${attempt.score} / ${q.questions.length}</span>
+                                    <span class="text-lg font-black text-blue-600">${escapeHtml(attempt.score)} / ${escapeHtml(maxPoints)}</span>
                                 </div>
                             ` : `
-                                <button data-action="start-quiz" data-id="${q._id}" class="w-full bg-blue-600 text-white py-3 rounded-xl font-black text-xs uppercase tracking-widest hover:bg-blue-700 transition active:scale-95 shadow-lg shadow-blue-100">
+                                <button data-action="start-quiz" data-id="${escapeHtml(q._id)}" class="w-full bg-blue-600 text-white py-3 rounded-xl font-black text-xs uppercase tracking-widest hover:bg-blue-700 transition active:scale-95 shadow-lg shadow-blue-100">
                                     Enter Quiz
                                 </button>
                             `}
@@ -123,27 +143,33 @@
         });
 
         window.startQuiz = async (id) => {
-            const res = await fetch(`/api/student/quizzes`); // In a real app, fetch specific quiz details
-            const { quizzes } = await res.json();
-            currentQuiz = quizzes.find(q => String(q._id) === String(id));
+            currentQuiz = loadedQuizzes.find(q => String(q._id) === String(id));
+            if (!currentQuiz) {
+                const res = await fetch('/api/student/quizzes');
+                if (res.ok) {
+                    const { quizzes } = await res.json();
+                    loadedQuizzes = quizzes || [];
+                    currentQuiz = loadedQuizzes.find(q => String(q._id) === String(id));
+                }
+            }
             
             if (!currentQuiz) return showToast('Failed to load quiz details', 'error');
 
             userAnswers = {};
-            document.getElementById('quizTitle').textContent = currentQuiz.title;
+            document.getElementById('quizTitle').textContent = currentQuiz.title || 'Quiz';
             document.getElementById('quizCourse').textContent = currentQuiz.course?.title || 'Course';
             
-            body.innerHTML = currentQuiz.questions.map((q, i) => `
+            body.innerHTML = (currentQuiz.questions || []).map((q, i) => `
                 <div class="bg-white p-8 rounded-3xl border border-gray-100 shadow-sm">
                     <div class="flex gap-4 mb-6">
                         <span class="w-8 h-8 rounded-lg bg-gray-900 text-white flex items-center justify-center font-black text-xs">${i + 1}</span>
-                        <h4 class="text-xl font-bold text-gray-900 leading-snug">${q.questionText}</h4>
+                        <h4 class="text-xl font-bold text-gray-900 leading-snug">${escapeHtml(q.questionText)}</h4>
                     </div>
                     <div class="grid grid-cols-1 md:grid-cols-2 gap-4 ml-12">
-                        ${q.options.map((opt, optIdx) => `
-                            <button data-action="select-option" data-question="${i}" data-option="${optIdx}" id="q-${i}-opt-${optIdx}" class="option-btn text-left p-4 rounded-2xl border border-gray-100 bg-gray-50 hover:border-blue-500 hover:bg-white transition font-medium text-gray-600 group">
+                        ${(q.options || []).map((opt, optIdx) => `
+                            <button type="button" data-action="select-option" data-question="${i}" data-option="${optIdx}" id="q-${i}-opt-${optIdx}" class="option-btn text-left p-4 rounded-2xl border border-gray-100 bg-gray-50 hover:border-blue-500 hover:bg-white transition font-medium text-gray-600 group">
                                 <span class="w-6 h-6 rounded-md bg-white border border-gray-200 inline-flex items-center justify-center mr-3 text-[10px] font-black group-hover:bg-blue-500 group-hover:text-white transition uppercase">${String.fromCharCode(65 + optIdx)}</span>
-                                ${opt}
+                                ${escapeHtml(opt)}
                             </button>
                         `).join('')}
                     </div>
@@ -159,7 +185,7 @@
         body.addEventListener('click', (e) => {
             const btn = e.target.closest('button[data-action="select-option"]');
             if (btn) {
-                window.selectOption(parseInt(btn.dataset.question), parseInt(btn.dataset.option));
+                window.selectOption(parseInt(btn.dataset.question, 10), parseInt(btn.dataset.option, 10));
             }
         });
 
@@ -172,11 +198,14 @@
                 b.classList.add('bg-gray-50', 'border-gray-100');
             });
             const selected = document.getElementById(`q-${qIdx}-opt-${optIdx}`);
-            selected.classList.remove('bg-gray-50', 'border-gray-100');
-            selected.classList.add('border-blue-500', 'bg-white', 'ring-4', 'ring-blue-500/10');
+            if (selected) {
+                selected.classList.remove('bg-gray-50', 'border-gray-100');
+                selected.classList.add('border-blue-500', 'bg-white', 'ring-4', 'ring-blue-500/10');
+            }
         };
 
         function startTimer(mins) {
+            clearInterval(timerInterval);
             let seconds = mins * 60;
             updateTimerDisplay(seconds);
             
@@ -185,40 +214,43 @@
                 updateTimerDisplay(seconds);
                 if (seconds <= 0) {
                     clearInterval(timerInterval);
-                    submitQuiz();
+                    submitQuiz(true);
                 }
             }, 1000);
         }
 
         function updateTimerDisplay(totalSeconds) {
-            const m = Math.floor(totalSeconds / 60);
-            const s = totalSeconds % 60;
+            const safeSeconds = Math.max(0, totalSeconds);
+            const m = Math.floor(safeSeconds / 60);
+            const s = safeSeconds % 60;
             timerEl.textContent = `${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}`;
-            if (totalSeconds < 60) timerEl.classList.add('text-red-600');
+            if (safeSeconds < 60) timerEl.classList.add('text-red-600');
             else timerEl.classList.remove('text-red-600');
         }
 
-        async function submitQuiz() {
+        async function submitQuiz(isAutoSubmit = false) {
             clearInterval(timerInterval);
+            if (!currentQuiz) return;
             const answers = Object.entries(userAnswers).map(([qIdx, optIdx]) => ({
-                questionIndex: parseInt(qIdx),
+                questionIndex: parseInt(qIdx, 10),
                 selectedOption: optIdx
             }));
 
             try {
-                const res = await fetch(`/api/student/quizzes/${currentQuiz._id}`, {
+                const res = await fetch(`/api/student/quizzes/${encodeURIComponent(currentQuiz._id)}`, {
                     method: 'POST',
                     headers: { 'Content-Type': 'application/json' },
-                    body: JSON.stringify({ answers })
+                    body: JSON.stringify({ answers, isAutoSubmit })
                 });
 
                 if (res.ok) {
-                    showToast('Quiz submitted successfully!', 'success');
+                    showToast(isAutoSubmit ? 'Time expired — quiz auto-submitted!' : 'Quiz submitted successfully!', 'success');
                     modal.classList.add('hidden');
                     modal.classList.remove('flex');
+                    currentQuiz = null;
                     fetchQuizzes();
                 } else {
-                    const data = await res.json();
+                    const data = await res.json().catch(() => ({}));
                     showToast(data.message || 'Submission failed', 'error');
                 }
             } catch (err) {
@@ -227,21 +259,32 @@
         }
 
         document.getElementById('submitQuizBtn').onclick = () => {
-            if (Object.keys(userAnswers).length < currentQuiz.questions.length) {
-                if (!confirm('You have unanswered questions. Submit anyway?')) return;
+            if (!currentQuiz) return;
+            const totalQuestions = Array.isArray(currentQuiz.questions) ? currentQuiz.questions.length : 0;
+            if (Object.keys(userAnswers).length < totalQuestions) {
+                showToast('Please answer all questions before submitting.', 'error');
+                return;
             }
-            submitQuiz();
+            submitQuiz(false);
         };
 
         async function fetchProfile() {
             try {
                 const response = await fetch('/api/student/profile');
+                if (!response.ok) {
+                    if (response.status === 401 || response.status === 403) {
+                        window.location.href = '/api/auth/login';
+                    }
+                    return;
+                }
                 const { user } = await response.json();
                 if (window.initSocket) window.initSocket(user);
                 customElements.whenDefined('ui-navbar').then(() => {
-                    document.querySelector('ui-navbar').renderLinks(user);
+                    document.querySelector('ui-navbar')?.renderLinks(user);
                 });
-            } catch (err) {}
+            } catch (err) {
+                console.error('Failed to load profile:', err);
+            }
         }
 
         fetchProfile();

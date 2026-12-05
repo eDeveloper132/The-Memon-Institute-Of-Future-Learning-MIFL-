@@ -94,6 +94,15 @@
         let classesList = [];
         let currentUserId = null;
 
+        function escapeHtml(val) {
+            return String(val ?? '')
+                .replace(/&/g, '&amp;')
+                .replace(/</g, '&lt;')
+                .replace(/>/g, '&gt;')
+                .replace(/"/g, '&quot;')
+                .replace(/'/g, '&#39;');
+        }
+
         const modal = document.getElementById('noticeModal');
         const modalContent = modal.querySelector('div');
 
@@ -150,7 +159,7 @@
                         select.innerHTML = '<option value="">No classes assigned</option>';
                     } else {
                         select.innerHTML = '<option value="">Select a class...</option>' + 
-                            classesList.map(c => `<option value="${c._id}">${c.name} (${c.gradeLevel} - ${c.section})</option>`).join('');
+                            classesList.map(c => `<option value="${escapeHtml(c._id)}">${escapeHtml(c.name)} (${escapeHtml(c.gradeLevel)} - ${escapeHtml(c.section)})</option>`).join('');
                     }
                 }
             } catch (error) {
@@ -168,7 +177,7 @@
                 if (!response.ok) throw new Error('Failed to fetch notices');
                 
                 const data = await response.json();
-                noticesList = data.notices;
+                noticesList = data.notices || [];
                 renderNotices();
                 
             } catch (error) {
@@ -178,22 +187,23 @@
         }
 
         function getAudienceBadge(notice) {
-            if (notice.audience.includes('all')) return '<span class="bg-blue-100 text-blue-700 px-2.5 py-0.5 rounded-lg text-[10px] font-bold uppercase tracking-wide">System Wide</span>';
+            const audienceArr = Array.isArray(notice.audience) ? notice.audience : [];
+            if (audienceArr.includes('all')) return '<span class="bg-blue-100 text-blue-700 px-2.5 py-0.5 rounded-lg text-[10px] font-bold uppercase tracking-wide">System Wide</span>';
             
             let badges = [];
-            notice.audience.forEach(a => {
+            audienceArr.forEach(a => {
                 if (a === 'students') {
-                    // Try to resolve class name if possible, else generic
                     let className = 'Students';
                     if (notice.targetClass) {
-                        const cls = classesList.find(c => c._id === notice.targetClass);
+                        const targetId = notice.targetClass._id || notice.targetClass;
+                        const cls = classesList.find(c => String(c._id) === String(targetId));
                         if (cls) className = `Class: ${cls.name}`;
                     }
-                    badges.push(`<span class="bg-indigo-100 text-indigo-700 px-2 py-0.5 rounded-md text-[10px] font-bold uppercase">${className}</span>`);
+                    badges.push(`<span class="bg-indigo-100 text-indigo-700 px-2 py-0.5 rounded-md text-[10px] font-bold uppercase">${escapeHtml(className)}</span>`);
                 } else if (a === 'admins') {
                     badges.push(`<span class="bg-red-100 text-red-700 px-2 py-0.5 rounded-md text-[10px] font-bold uppercase">Admins</span>`);
                 } else {
-                    badges.push(`<span class="bg-gray-100 text-gray-600 px-2 py-0.5 rounded-md text-[10px] font-bold uppercase">${a}</span>`);
+                    badges.push(`<span class="bg-gray-100 text-gray-600 px-2 py-0.5 rounded-md text-[10px] font-bold uppercase">${escapeHtml(a)}</span>`);
                 }
             });
             return badges.join(' ');
@@ -226,7 +236,8 @@
             }
 
             container.innerHTML = noticesList.map(notice => {
-                const isAuthor = notice.author === currentUserId;
+                const authorId = notice.author?._id || notice.author;
+                const isAuthor = String(authorId) === String(currentUserId);
                 return `
                 <div class="bg-white p-6 rounded-2xl shadow-sm border ${isAuthor ? 'border-blue-100' : 'border-gray-100'} hover:shadow-md transition flex flex-col h-full relative group">
                     <div class="flex justify-between items-start mb-4">
@@ -235,12 +246,12 @@
                                 ${getTypeIcon(notice.type)}
                             </div>
                             <div>
-                                <h3 class="font-bold text-gray-900 leading-tight">${notice.title}</h3>
+                                <h3 class="font-bold text-gray-900 leading-tight">${escapeHtml(notice.title)}</h3>
                                 <p class="text-xs text-gray-400 mt-0.5">${new Date(notice.createdAt).toLocaleDateString()} at ${new Date(notice.createdAt).toLocaleTimeString([], {hour: '2-digit', minute:'2-digit'})}</p>
                             </div>
                         </div>
                         ${isAuthor ? `
-                        <button data-delete-id="${notice._id}" class="delete-notice-btn text-gray-300 hover:text-red-500 transition opacity-0 group-hover:opacity-100" title="Delete Notice">
+                        <button data-delete-id="${escapeHtml(notice._id)}" class="delete-notice-btn text-gray-300 hover:text-red-500 transition opacity-0 group-hover:opacity-100" title="Delete Notice">
                             <i class="fa-solid fa-trash-can"></i>
                         </button>
                         ` : ''}
@@ -251,7 +262,7 @@
                         ${isAuthor ? '<span class="bg-yellow-100 text-yellow-700 px-2 py-0.5 rounded-md text-[10px] font-bold uppercase ml-auto">Authored by you</span>' : ''}
                     </div>
 
-                    <div class="text-gray-600 text-sm flex-1 whitespace-pre-wrap leading-relaxed">${notice.content}</div>
+                    <div class="text-gray-600 text-sm flex-1 whitespace-pre-wrap leading-relaxed">${escapeHtml(notice.content)}</div>
                 </div>
             `}).join('');
         }

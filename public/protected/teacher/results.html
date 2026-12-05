@@ -19,7 +19,7 @@
                 <p class="text-gray-500 mt-2">Record and publish student marks and report cards.</p>
             </div>
             <div class="flex gap-4">
-                <button class="bg-green-600 text-white px-6 py-2 rounded-lg font-bold hover:bg-green-700 transition flex items-center shadow-md">
+                <button id="exportReportsBtn" type="button" class="bg-green-600 text-white px-6 py-2 rounded-lg font-bold hover:bg-green-700 transition flex items-center shadow-md">
                     <i class="fa-solid fa-file-export mr-2"></i> Export Reports
                 </button>
             </div>
@@ -89,14 +89,56 @@
         
         let currentExamId = null;
         let currentMaxMarks = 100;
+        let loadedExams = [];
+
+        function escapeHtml(val) {
+            return String(val ?? '')
+                .replace(/&/g, '&amp;')
+                .replace(/</g, '&lt;')
+                .replace(/>/g, '&gt;')
+                .replace(/"/g, '&quot;')
+                .replace(/'/g, '&#39;');
+        }
+
+        function escapeCsvCell(val) {
+            const s = String(val ?? '');
+            if (/[",\n\r]/.test(s)) return `"${s.replace(/"/g, '""')}"`;
+            return s;
+        }
+
+        document.getElementById('exportReportsBtn')?.addEventListener('click', () => {
+            if (!loadedExams.length) {
+                showToast('No exams available to export.', 'error');
+                return;
+            }
+            const rows = [
+                ['Exam Title', 'Course', 'Class', 'Date', 'Max Marks'],
+                ...loadedExams.map(ex => [
+                    ex.title || '',
+                    ex.course?.title || '',
+                    ex.class?.name || '',
+                    ex.date ? new Date(ex.date).toISOString().split('T')[0] : '',
+                    ex.maxMarks ?? ''
+                ])
+            ];
+            const csv = rows.map(r => r.map(escapeCsvCell).join(',')).join('\r\n');
+            const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' });
+            const url = URL.createObjectURL(blob);
+            const a = document.createElement('a');
+            a.href = url;
+            a.download = `mifl-exams-report-${new Date().toISOString().split('T')[0]}.csv`;
+            a.click();
+            URL.revokeObjectURL(url);
+            showToast('Exam report exported as CSV', 'success');
+        });
 
         async function fetchExams() {
             try {
                 const response = await fetch('/api/teacher/results');
-                if (response.ok) {
-                    const { exams } = await response.json();
-                    renderExams(exams);
-                }
+                if (!response.ok) throw new Error('Failed to load exams');
+                const { exams } = await response.json();
+                loadedExams = exams || [];
+                renderExams(loadedExams);
             } catch (err) {
                 resultsTableBody.innerHTML = '<tr><td colspan="5" class="px-6 py-10 text-center text-red-500">Failed to load exams.</td></tr>';
             }
@@ -109,15 +151,18 @@
             }
 
             resultsTableBody.innerHTML = exams.map(exam => {
-                const contextName = exam.class ? `${exam.course?.title || 'Course'} <span class="text-xs ml-2 bg-blue-100 text-blue-800 px-2 py-0.5 rounded-full">${exam.class.name}</span>` : (exam.course?.title || 'Course');
+                const courseTitle = escapeHtml(exam.course?.title || 'Course');
+                const contextName = exam.class
+                    ? `${courseTitle} <span class="text-xs ml-2 bg-blue-100 text-blue-800 px-2 py-0.5 rounded-full">${escapeHtml(exam.class.name)}</span>`
+                    : courseTitle;
                 return `
                 <tr class="hover:bg-gray-50 transition">
-                    <td class="px-6 py-4 font-medium text-gray-900">${exam.title}</td>
+                    <td class="px-6 py-4 font-medium text-gray-900">${escapeHtml(exam.title)}</td>
                     <td class="px-6 py-4 text-gray-600">${contextName}</td>
                     <td class="px-6 py-4 text-gray-600">${new Date(exam.date).toLocaleDateString()}</td>
-                    <td class="px-6 py-4 text-gray-600">${exam.maxMarks}</td>
+                    <td class="px-6 py-4 text-gray-600">${escapeHtml(exam.maxMarks)}</td>
                     <td class="px-6 py-4 flex gap-4">
-                        <button class="text-blue-600 hover:underline font-bold" data-action="manage" data-id="${exam._id}" data-max="${exam.maxMarks}">Manage Marks</button>
+                        <button class="text-blue-600 hover:underline font-bold" data-action="manage" data-id="${escapeHtml(exam._id)}" data-max="${escapeHtml(exam.maxMarks)}">Manage Marks</button>
                     </td>
                 </tr>
             `}).join('');
@@ -127,7 +172,7 @@
         resultsTableBody.onclick = (e) => {
             const btn = e.target.closest('button[data-action="manage"]');
             if (btn) {
-                currentMaxMarks = parseInt(btn.dataset.max) || 100;
+                currentMaxMarks = parseInt(btn.dataset.max, 10) || 100;
                 window.manageMarks(btn.dataset.id);
             }
         };
@@ -144,7 +189,7 @@
             gradingTableBody.innerHTML = '<tr><td colspan="5" class="px-6 py-10 text-center text-gray-500"><i class="fa-solid fa-circle-notch fa-spin"></i> Loading...</td></tr>';
 
             try {
-                const res = await fetch(`/api/teacher/exams/${examId}/students`);
+                const res = await fetch(`/api/teacher/exams/${encodeURIComponent(examId)}/students`);
                 if (!res.ok) throw new Error('Failed to load students');
                 
                 const { students, grades, exam } = await res.json();
@@ -158,19 +203,19 @@
                 }
 
                 gradingTableBody.innerHTML = students.map(student => {
-                    const grade = grades.find(g => String(g.student) === String(student._id));
+                    const grade = (grades || []).find(g => String(g.student) === String(student._id));
                     const marks = grade ? grade.obtainedMarks : '';
-                    const feedback = grade ? (grade.feedback || '') : '';
+                    const feedback = grade ? (grade.comments || grade.feedback || '') : '';
 
                     return `
-                        <tr class="hover:bg-gray-50 transition" data-student-id="${student._id}">
-                            <td class="px-4 py-3 font-bold text-gray-900">${student.name}</td>
-                            <td class="px-4 py-3 text-xs text-gray-500">${student.email}</td>
+                        <tr class="hover:bg-gray-50 transition" data-student-id="${escapeHtml(student._id)}">
+                            <td class="px-4 py-3 font-bold text-gray-900">${escapeHtml(student.name)}</td>
+                            <td class="px-4 py-3 text-xs text-gray-500">${escapeHtml(student.email)}</td>
                             <td class="px-4 py-3">
-                                <input type="number" min="0" max="${currentMaxMarks}" value="${marks}" class="w-20 px-2 py-1.5 border border-gray-300 rounded text-sm focus:ring-blue-500 focus:border-blue-500 grade-input" placeholder="0-${currentMaxMarks}">
+                                <input type="number" min="0" max="${currentMaxMarks}" value="${escapeHtml(marks)}" class="w-20 px-2 py-1.5 border border-gray-300 rounded text-sm focus:ring-blue-500 focus:border-blue-500 grade-input" placeholder="0-${currentMaxMarks}">
                             </td>
                             <td class="px-4 py-3">
-                                <input type="text" value="${feedback}" class="w-full px-2 py-1.5 border border-gray-300 rounded text-sm focus:ring-blue-500 focus:border-blue-500 feedback-input" placeholder="Remarks...">
+                                <input type="text" value="${escapeHtml(feedback)}" class="w-full px-2 py-1.5 border border-gray-300 rounded text-sm focus:ring-blue-500 focus:border-blue-500 feedback-input" placeholder="Remarks...">
                             </td>
                             <td class="px-4 py-3">
                                 <button class="bg-blue-600 text-white px-3 py-1.5 rounded text-xs font-bold hover:bg-blue-700 transition save-grade-btn">Save</button>

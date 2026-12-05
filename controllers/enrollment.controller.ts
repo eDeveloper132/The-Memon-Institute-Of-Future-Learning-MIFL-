@@ -1,4 +1,5 @@
 import type { Request, Response } from 'express';
+import mongoose from 'mongoose';
 import { Class } from '../schemas/models/class.model.js';
 import { Course } from '../schemas/models/course.model.js';
 import { User } from '../schemas/models/user.model.js';
@@ -8,39 +9,62 @@ import { mailService, getPortalBaseUrl } from '../services/mail.service.js';
 import { emailTemplates } from '../services/emailTemplates.js';
 import chalk from 'chalk';
 
+function getUniqueClassStudentIds(cls: any): Set<string> {
+    const ids = new Set<string>();
+    cls?.students?.forEach((id: any) => ids.add(String(id)));
+    cls?.batches?.forEach((b: any) => b.students?.forEach((id: any) => ids.add(String(id))));
+    return ids;
+}
+
+function getUniqueCourseStudentIds(course: any): Set<string> {
+    const ids = new Set<string>();
+    course?.enrolledStudents?.forEach((id: any) => ids.add(String(id)));
+    course?.batches?.forEach((b: any) => b.students?.forEach((id: any) => ids.add(String(id))));
+    return ids;
+}
+
 /**
  * Get available classes and courses for a student
  */
 export const getAvailableOpportunities = async (req: any, res: Response) => {
     try {
-        const studentId = req.user.id;
+        const studentId = String(req.user.id);
         
         // Find student to check current class
         const student = await User.findById(studentId);
         
         const [classes, courses, requests] = await Promise.all([
-            Class.find().select('name gradeLevel section enrollmentFee classTeacher students').populate('classTeacher', 'name'),
-            Course.find().select('title code department enrollmentFee teacher enrolledStudents').populate('teacher', 'name'),
+            Class.find().select('name gradeLevel section enrollmentFee capacity classTeacher students batches').populate('classTeacher', 'name'),
+            Course.find().select('title code department enrollmentFee teacher enrolledStudents batches').populate('teacher', 'name'),
             EnrollmentRequest.find({ student: studentId, status: 'pending' })
         ]);
 
-        const requestMap = new Map(requests.map(r => [r.targetId.toString(), r]));
+        // Key pending requests by BOTH targetType and targetId to avoid cross-collection collisions
+        const requestMap = new Map(requests.map(r => [`${r.targetType}:${r.targetId.toString()}`, r]));
 
         const formatItem = (item: any, type: 'Class' | 'Course') => {
             const idStr = item._id.toString();
-            const request = requestMap.get(idStr);
+            const request = requestMap.get(`${type}:${idStr}`);
             
             let isEnrolled = false;
+            let enrolledCount = 0;
+            let isFull = false;
+
             if (type === 'Class') {
-                isEnrolled = student?.currentClass?.toString() === idStr || 
-                             (item.students && item.students.some((id: any) => id.toString() === studentId));
+                const members = getUniqueClassStudentIds(item);
+                enrolledCount = members.size;
+                isEnrolled = student?.currentClass?.toString() === idStr || members.has(studentId);
+                isFull = typeof item.capacity === 'number' && item.capacity > 0 && enrolledCount >= item.capacity;
             } else {
-                isEnrolled = item.enrolledStudents && 
-                             item.enrolledStudents.some((id: any) => id.toString() === studentId);
+                const members = getUniqueCourseStudentIds(item);
+                enrolledCount = members.size;
+                isEnrolled = members.has(studentId);
             }
 
             return {
                 ...item.toObject(),
+                enrolledCount,
+                isFull,
                 requestId: request?._id || null,
                 enrollmentStatus: request ? 'pending' : (isEnrolled ? 'enrolled' : 'none')
             };
@@ -61,16 +85,19 @@ export const getAvailableOpportunities = async (req: any, res: Response) => {
  */
 export const applyForEnrollment = async (req: any, res: Response) => {
     try {
-        const studentId = req.user.id;
+        const studentId = String(req.user.id);
         const { targetType, targetId } = req.body;
 
         if (!['Class', 'Course'].includes(targetType)) {
             return res.status(400).json({ message: 'Invalid target type' });
         }
+        if (!mongoose.Types.ObjectId.isValid(String(targetId))) {
+            return res.status(400).json({ message: 'Invalid target ID' });
+        }
 
         const student = await User.findById(studentId);
         
-        let target;
+        let target: any;
         if (targetType === 'Class') {
             if (student?.currentClass) {
                 return res.status(400).json({ message: 'Already enrolled in a class' });
@@ -82,29 +109,50 @@ export const applyForEnrollment = async (req: any, res: Response) => {
 
         if (!target) return res.status(404).json({ message: `${targetType} not found` });
 
-        // Check if already enrolled in this specific target
-        const enrolledStudents = targetType === 'Class' ? (target as any).students : (target as any).enrolledStudents;
-        if (enrolledStudents && enrolledStudents.some((id: any) => id.toString() === studentId)) {
+        // Check if already enrolled (including batch rosters) and enforce Class capacity
+        const existingMembers = targetType === 'Class'
+            ? getUniqueClassStudentIds(target)
+            : getUniqueCourseStudentIds(target);
+
+        if (existingMembers.has(studentId)) {
             return res.status(400).json({ message: `Already enrolled in this ${targetType}` });
         }
+
+        if (
+            targetType === 'Class' &&
+            typeof target.capacity === 'number' &&
+            target.capacity > 0 &&
+            existingMembers.size >= target.capacity
+        ) {
+            return res.status(409).json({ message: 'This class has reached maximum capacity' });
+        }
         
-        // Check for existing pending request for this specific target
-        const existingPending = await EnrollmentRequest.findOne({ 
-            student: studentId, 
-            targetType,
-            targetId,
-            status: 'pending' 
-        });
-        if (existingPending) {
-            return res.status(400).json({ message: `You already have a pending application for this ${targetType}` });
+        // Atomically insert a single pending request per (student, targetType, targetId) to prevent duplicate races
+        const upsertResult: any = await EnrollmentRequest.findOneAndUpdate(
+            {
+                student: studentId,
+                targetType,
+                targetId,
+                status: 'pending',
+            },
+            {
+                $setOnInsert: {
+                    student: studentId,
+                    targetType,
+                    targetId,
+                    status: 'pending',
+                    feeAtTimeOfApplication: Number((target as any).enrollmentFee || 0),
+                    appliedAt: new Date(),
+                },
+            },
+            { upsert: true, new: true, includeResultMetadata: true }
+        );
+
+        if (upsertResult?.lastErrorObject?.updatedExisting) {
+            return res.status(409).json({ message: `You already have a pending application for this ${targetType}` });
         }
 
-        const request = await EnrollmentRequest.create({
-            student: studentId,
-            targetType,
-            targetId,
-            feeAtTimeOfApplication: (target as any).enrollmentFee || 0
-        });
+        const request = upsertResult?.value ?? upsertResult;
 
         const targetName = (target as any).name || (target as any).title || targetType;
         const protocol = String(req.headers['x-forwarded-proto'] || req.protocol);
@@ -174,7 +222,10 @@ export const applyForEnrollment = async (req: any, res: Response) => {
         await Promise.allSettled(notifyTasks);
 
         res.status(201).json({ message: 'Application submitted successfully', request });
-    } catch (error) {
+    } catch (error: any) {
+        if (error?.code === 11000) {
+            return res.status(409).json({ message: 'You already have a pending application for this offering' });
+        }
         console.error(chalk.red('[Enrollment Controller] applyForEnrollment error:'), error);
         res.status(500).json({ message: 'Internal server error' });
     }

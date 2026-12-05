@@ -22,10 +22,15 @@ describe('Enrollment Fix Reproduction', () => {
     let classId: string;
 
     beforeAll(async () => {
-        // Assume mongoose is already connected or handled by jest setup
-        // But for standalone execution safety:
+        // FAIL-CLOSED SAFETY GUARD: Never connect to production MONGODB_URI or wipe non-test databases.
+        const testUri = process.env.TEST_MONGODB_URI;
+        if (!testUri || !/test/i.test(testUri)) {
+            throw new Error(
+                'Refusing to run destructive enrollment integration test without an explicit isolated TEST_MONGODB_URI pointing to a test database.'
+            );
+        }
         if (mongoose.connection.readyState === 0) {
-            await mongoose.connect(process.env.MONGODB_URI || 'mongodb://localhost:27017/test');
+            await mongoose.connect(testUri);
         }
     });
 

@@ -26,9 +26,19 @@
     <script type="module">
         import { showToast } from '/components/ui-components.js?v=1.6';
 
+        function escapeHtml(val) {
+            return String(val ?? '')
+                .replace(/&/g, '&amp;')
+                .replace(/</g, '&lt;')
+                .replace(/>/g, '&gt;')
+                .replace(/"/g, '&quot;')
+                .replace(/'/g, '&#39;');
+        }
+
         // Helper: Grading Logic (Aligned with services/grading.service.ts)
         function calculateLetterGrade(score, total = 100) {
-            const percentage = (score / total) * 100;
+            const safeTotal = total > 0 ? total : 100;
+            const percentage = (score / safeTotal) * 100;
             if (percentage >= 90) return 'A';
             if (percentage >= 80) return 'B';
             if (percentage >= 70) return 'C';
@@ -50,9 +60,15 @@
         async function fetchResults() {
             try {
                 const res = await fetch('/api/student/results');
-                if (!res.ok) throw new Error();
+                if (!res.ok) {
+                    if (res.status === 401 || res.status === 403) {
+                        window.location.href = '/api/auth/login';
+                        return;
+                    }
+                    throw new Error();
+                }
                 const { results } = await res.json();
-                renderResults(results);
+                renderResults(results || []);
             } catch (err) {
                 document.getElementById('resultsGrid').innerHTML = '<p class="col-span-full text-center text-red-500 py-10 font-bold">Failed to load academic results.</p>';
             }
@@ -66,9 +82,11 @@
             }
 
             grid.innerHTML = results.map(r => {
-                const score = r.obtainedMarks;
-                const total = r.exam?.maxMarks || 100;
-                const percentage = ((score / total) * 100).toFixed(1);
+                const score = Number(r.obtainedMarks || 0);
+                const total = Number(r.exam?.maxMarks || 100) || 100;
+                const rawPct = (score / total) * 100;
+                const percentage = rawPct.toFixed(1);
+                const barWidth = Math.max(0, Math.min(100, rawPct)).toFixed(1);
                 const grade = calculateLetterGrade(score, total);
                 const gradeStyle = getGradeStyle(grade);
 
@@ -77,30 +95,30 @@
                         <div class="flex justify-between items-start mb-6">
                             <div>
                                 <span class="px-2.5 py-1 rounded-lg text-xs font-black uppercase tracking-widest ${gradeStyle}">
-                                    Grade ${grade}
+                                    Grade ${escapeHtml(grade)}
                                 </span>
                             </div>
                             <p class="text-xs font-bold text-gray-400 uppercase tracking-tighter">${new Date(r.exam?.date || Date.now()).toLocaleDateString()}</p>
                         </div>
 
                         <div class="mb-6">
-                            <h3 class="text-xl font-bold text-gray-900 group-hover:text-blue-600 transition mb-1">${r.exam?.course?.title || 'Course'}</h3>
-                            <p class="text-sm text-gray-500 font-medium">${r.exam?.title || 'Examination'}</p>
+                            <h3 class="text-xl font-bold text-gray-900 group-hover:text-blue-600 transition mb-1">${escapeHtml(r.exam?.course?.title || 'Course')}</h3>
+                            <p class="text-sm text-gray-500 font-medium">${escapeHtml(r.exam?.title || 'Examination')}</p>
                         </div>
 
                         <div class="mt-auto">
                             <div class="flex justify-between items-end mb-2">
-                                <p class="text-3xl font-black text-gray-900">${score}<span class="text-sm text-gray-400 font-bold ml-1">/ ${total}</span></p>
-                                <p class="text-sm font-bold text-blue-600">${percentage}%</p>
+                                <p class="text-3xl font-black text-gray-900">${escapeHtml(score)}<span class="text-sm text-gray-400 font-bold ml-1">/ ${escapeHtml(total)}</span></p>
+                                <p class="text-sm font-bold text-blue-600">${escapeHtml(percentage)}%</p>
                             </div>
                             <div class="w-full bg-gray-100 h-2 rounded-full overflow-hidden">
-                                <div class="bg-blue-600 h-full rounded-full transition-all duration-1000" style="width: ${percentage}%"></div>
+                                <div class="bg-blue-600 h-full rounded-full transition-all duration-1000" style="width: ${barWidth}%"></div>
                             </div>
                             
                             ${r.comments ? `
                                 <div class="mt-6 p-4 bg-gray-50 rounded-xl border border-dashed border-gray-200">
                                     <p class="text-[10px] text-gray-400 font-black uppercase tracking-widest mb-1">Teacher Feedback</p>
-                                    <p class="text-sm text-gray-600 italic">"${r.comments}"</p>
+                                    <p class="text-sm text-gray-600 italic">"${escapeHtml(r.comments)}"</p>
                                 </div>
                             ` : ''}
                         </div>
@@ -112,12 +130,20 @@
         async function fetchProfile() {
             try {
                 const response = await fetch('/api/student/profile');
+                if (!response.ok) {
+                    if (response.status === 401 || response.status === 403) {
+                        window.location.href = '/api/auth/login';
+                    }
+                    return;
+                }
                 const { user } = await response.json();
                 if (window.initSocket) window.initSocket(user);
                 customElements.whenDefined('ui-navbar').then(() => {
-                    document.querySelector('ui-navbar').renderLinks(user);
+                    document.querySelector('ui-navbar')?.renderLinks(user);
                 });
-            } catch (err) {}
+            } catch (err) {
+                console.error('Failed to load profile:', err);
+            }
         }
 
         fetchProfile();

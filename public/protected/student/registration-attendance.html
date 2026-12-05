@@ -29,7 +29,7 @@
                 <h3 class="text-xl font-bold text-gray-900">Recent Records</h3>
                 <div class="flex gap-2">
                     <select id="courseFilter" class="px-3 py-2 border rounded-xl text-sm outline-none focus:ring-2 focus:ring-blue-500">
-                        <option value="all">All Courses</option>
+                        <option value="all">All Sessions</option>
                     </select>
                 </div>
             </div>
@@ -38,7 +38,7 @@
                     <thead class="bg-gray-50 text-gray-500 text-xs uppercase font-black tracking-widest">
                         <tr>
                             <th class="px-6 py-4">Date</th>
-                            <th class="px-6 py-4">Course</th>
+                            <th class="px-6 py-4">Course / Class</th>
                             <th class="px-6 py-4">Status</th>
                             <th class="px-6 py-4">Remarks</th>
                         </tr>
@@ -59,13 +59,34 @@
 
         let allRecords = [];
 
+        function escapeHtml(val) {
+            return String(val ?? '')
+                .replace(/&/g, '&amp;')
+                .replace(/</g, '&lt;')
+                .replace(/>/g, '&gt;')
+                .replace(/"/g, '&quot;')
+                .replace(/'/g, '&#39;');
+        }
+
+        function formatSessionLabel(r) {
+            if (r.course?.title) return r.course.title;
+            if (r.class?.name) return `Class: ${r.class.name}`;
+            return 'General';
+        }
+
         async function fetchAttendance() {
             try {
                 const res = await fetch('/api/student/attendance');
-                if (!res.ok) throw new Error('Failed to fetch attendance');
+                if (!res.ok) {
+                    if (res.status === 401 || res.status === 403) {
+                        window.location.href = '/api/auth/login';
+                        return;
+                    }
+                    throw new Error('Failed to fetch attendance');
+                }
                 
                 const { records } = await res.json();
-                allRecords = records.sort((a, b) => new Date(b.date) - new Date(a.date));
+                allRecords = (records || []).sort((a, b) => new Date(b.date) - new Date(a.date));
                 
                 renderStats(allRecords);
                 populateFilters(allRecords);
@@ -88,7 +109,7 @@
             const percentage = ((present / total) * 100).toFixed(0);
 
             stats.innerHTML = `
-                <ui-card title="Overall Percentage" value="${percentage}%" color="${percentage >= 75 ? 'green' : 'red'}"></ui-card>
+                <ui-card title="Overall Percentage" value="${percentage}%" color="${Number(percentage) >= 75 ? 'green' : 'red'}"></ui-card>
                 <ui-card title="Days Present" value="${present}" color="blue"></ui-card>
                 <ui-card title="Days Late" value="${late}" color="orange"></ui-card>
             `;
@@ -96,22 +117,30 @@
 
         function populateFilters(records) {
             const filter = document.getElementById('courseFilter');
-            const courses = new Map();
+            filter.innerHTML = '<option value="all">All Sessions</option>';
+            const sessions = new Map();
             records.forEach(r => {
-                if (r.course) courses.set(String(r.course._id), r.course.title);
+                if (r.course?._id) sessions.set(`course:${r.course._id}`, r.course.title || 'Course');
+                else if (r.class?._id) sessions.set(`class:${r.class._id}`, `Class: ${r.class.name || 'Class'}`);
             });
 
-            courses.forEach((title, id) => {
+            sessions.forEach((label, key) => {
                 const opt = document.createElement('option');
-                opt.value = id;
-                opt.textContent = title;
+                opt.value = key;
+                opt.textContent = label;
                 filter.appendChild(opt);
             });
 
             filter.onchange = (e) => {
-                const filtered = e.target.value === 'all' 
-                    ? allRecords 
-                    : allRecords.filter(r => String(r.course?._id) === e.target.value);
+                const val = e.target.value;
+                if (val === 'all') {
+                    renderTable(allRecords);
+                    return;
+                }
+                const [kind, id] = val.split(':');
+                const filtered = allRecords.filter(r =>
+                    kind === 'course' ? String(r.course?._id) === id : String(r.class?._id) === id
+                );
                 renderTable(filtered);
             };
         }
@@ -130,13 +159,13 @@
             tbody.innerHTML = records.map(r => `
                 <tr class="hover:bg-gray-50 transition">
                     <td class="px-6 py-4 font-medium text-gray-900">${new Date(r.date).toLocaleDateString()}</td>
-                    <td class="px-6 py-4 text-gray-600">${r.course?.title || 'N/A'}</td>
+                    <td class="px-6 py-4 text-gray-600">${escapeHtml(formatSessionLabel(r))}</td>
                     <td class="px-6 py-4">
                         <span class="px-2.5 py-1 rounded-full text-[10px] font-black uppercase tracking-widest ${getStatusStyle(r.status)}">
-                            ${r.status}
+                            ${escapeHtml(r.status)}
                         </span>
                     </td>
-                    <td class="px-6 py-4 text-sm text-gray-400">${r.remarks || '-'}</td>
+                    <td class="px-6 py-4 text-sm text-gray-400">${escapeHtml(r.remarks || '-')}</td>
                 </tr>
             `).join('');
         }
@@ -154,12 +183,20 @@
         async function fetchProfile() {
             try {
                 const response = await fetch('/api/student/profile');
+                if (!response.ok) {
+                    if (response.status === 401 || response.status === 403) {
+                        window.location.href = '/api/auth/login';
+                    }
+                    return;
+                }
                 const { user } = await response.json();
                 if (window.initSocket) window.initSocket(user);
                 customElements.whenDefined('ui-navbar').then(() => {
-                    document.querySelector('ui-navbar').renderLinks(user);
+                    document.querySelector('ui-navbar')?.renderLinks(user);
                 });
-            } catch (err) {}
+            } catch (err) {
+                console.error('Failed to load profile:', err);
+            }
         }
 
         fetchProfile();

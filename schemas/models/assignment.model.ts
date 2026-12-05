@@ -12,6 +12,7 @@ const assignmentSchema = new Schema<IAssignment>(
         dueDate: { type: Date, required: true },
         maxPoints: { type: Number, required: true, default: 100 },
         attachments: [String],
+        isArchived: { type: Boolean, default: false },
     },
     { timestamps: true }
 );

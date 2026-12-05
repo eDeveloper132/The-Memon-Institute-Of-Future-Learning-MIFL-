@@ -21,7 +21,7 @@
         <div class="bg-white rounded-3xl shadow-sm border border-gray-100 overflow-hidden">
             <div class="p-8 border-b border-gray-100 flex justify-between items-center bg-gray-50/50">
                 <h3 class="text-xl font-bold text-gray-900">Payment History</h3>
-                <button class="bg-white text-blue-600 border border-blue-100 px-6 py-3 rounded-2xl font-black uppercase text-xs tracking-widest hover:bg-blue-50 transition active:scale-95 shadow-sm">
+                <button id="requestSupportBtn" type="button" class="bg-white text-blue-600 border border-blue-100 px-6 py-3 rounded-2xl font-black uppercase text-xs tracking-widest hover:bg-blue-50 transition active:scale-95 shadow-sm">
                     Request Support
                 </button>
             </div>
@@ -59,18 +59,69 @@
 
         const tableBody = document.getElementById('voucherTableBody');
         const noVouchers = document.getElementById('noVouchers');
+        const requestSupportBtn = document.getElementById('requestSupportBtn');
+        let currentStudent = null;
+        let loadedVouchers = [];
+
+        function escapeHtml(val) {
+            return String(val ?? '')
+                .replace(/&/g, '&amp;')
+                .replace(/</g, '&lt;')
+                .replace(/>/g, '&gt;')
+                .replace(/"/g, '&quot;')
+                .replace(/'/g, '&#39;');
+        }
+
+        requestSupportBtn?.addEventListener('click', () => {
+            window.location.href = '/protected/messages.html';
+        });
 
         async function fetchVouchers() {
             try {
                 const response = await fetch('/api/student/fees');
-                if (response.ok) {
-                    const { vouchers } = await response.json();
-                    renderVouchers(vouchers);
+                if (!response.ok) {
+                    if (response.status === 401 || response.status === 403) {
+                        window.location.href = '/api/auth/login';
+                        return;
+                    }
+                    throw new Error('Failed to load vouchers');
                 }
+                const { vouchers } = await response.json();
+                loadedVouchers = vouchers || [];
+                renderVouchers(loadedVouchers);
             } catch (err) {
                 tableBody.innerHTML = '<tr><td colspan="6" class="text-center py-20 text-red-500 font-bold">Failed to load vouchers.</td></tr>';
+                showToast('Failed to load fee vouchers', 'error');
             }
         }
+
+        function openPrintableReceipt(voucher) {
+            const w = window.open('', '_blank', 'width=720,height=640');
+            if (!w) {
+                showToast('Please allow pop-ups to view and print your receipt.', 'error');
+                return;
+            }
+            const paidDate = voucher.paidAt ? new Date(voucher.paidAt).toLocaleDateString() : new Date(voucher.updatedAt || voucher.dueDate).toLocaleDateString();
+            const studentName = escapeHtml(currentStudent?.name || 'Student');
+            const studentEmail = escapeHtml(currentStudent?.email || '');
+            const voucherRef = escapeHtml(String(voucher._id || '').slice(-8).toUpperCase());
+            const description = escapeHtml(voucher.type || 'Semester Tuition');
+            const amount = Number(voucher.amount || 0).toLocaleString();
+            w.document.open();
+            w.document.write(`<!DOCTYPE html><html lang="en"><head><meta charset="UTF-8"><title>Receipt #${voucherRef} - MIFL</title><style>body{font-family:system-ui,-apple-system,sans-serif;padding:32px;color:#111827}h1{margin:0 0 4px}table{width:100%;border-collapse:collapse;margin-top:24px}th,td{text-align:left;padding:12px;border-bottom:1px solid #e5e7eb}.badge{display:inline-block;padding:4px 10px;border-radius:999px;background:#dcfce7;color:#15803d;font-weight:700;font-size:12px;text-transform:uppercase}</style></head><body><h1>The Memon Institute of Future Learning (MIFL)</h1><p style="color:#6b7280;margin-top:0">Official Fee Payment Receipt</p><p><span class="badge">PAID</span></p><table><tr><th>Receipt / Voucher ID</th><td>#${voucherRef}</td></tr><tr><th>Student</th><td>${studentName}${studentEmail ? ` (${studentEmail})` : ''}</td></tr><tr><th>Description</th><td>${description}</td></tr><tr><th>Amount Paid</th><td><strong>PKR ${amount}</strong></td></tr><tr><th>Payment Date</th><td>${escapeHtml(paidDate)}</td></tr></table><p style="margin-top:32px;font-size:12px;color:#6b7280">Generated from MIFL Student Portal.</p></body></html>`);
+            w.document.close();
+            w.focus();
+            w.print();
+        }
+
+        tableBody.addEventListener('click', (e) => {
+            const btn = e.target.closest('button[data-action="receipt"]');
+            if (!btn || btn.disabled) return;
+            const voucher = loadedVouchers.find(v => String(v._id) === String(btn.dataset.id));
+            if (voucher && voucher.status === 'paid') {
+                openPrintableReceipt(voucher);
+            }
+        });
 
         function renderVouchers(vouchers) {
             if (!vouchers.length) {
@@ -80,44 +131,62 @@
             }
 
             noVouchers.classList.add('hidden');
-            tableBody.innerHTML = vouchers.map(v => `
+            tableBody.innerHTML = vouchers.map(v => {
+                const isPaid = v.status === 'paid';
+                return `
                 <tr class="hover:bg-gray-50 transition group">
                     <td class="px-8 py-6">
-                        <span class="font-mono text-xs text-gray-400 font-bold uppercase">#${v._id.slice(-8)}</span>
+                        <span class="font-mono text-xs text-gray-400 font-bold uppercase">#${escapeHtml(String(v._id || '').slice(-8))}</span>
                     </td>
                     <td class="px-8 py-6">
-                        <p class="font-bold text-gray-900">${v.type || 'Semester Tuition'}</p>
+                        <p class="font-bold text-gray-900">${escapeHtml(v.type || 'Semester Tuition')}</p>
                     </td>
                     <td class="px-8 py-6">
                         <p class="text-sm text-gray-500 font-medium">${new Date(v.dueDate).toLocaleDateString()}</p>
                     </td>
                     <td class="px-8 py-6">
-                        <p class="text-lg font-black text-gray-900">PKR ${v.amount.toLocaleString()}</p>
+                        <p class="text-lg font-black text-gray-900">PKR ${Number(v.amount || 0).toLocaleString()}</p>
                     </td>
                     <td class="px-8 py-6">
                         <span class="px-2.5 py-1 rounded-lg text-[10px] font-black uppercase tracking-widest 
-                            ${v.status === 'paid' ? 'bg-green-100 text-green-700' : 'bg-red-100 text-red-700'}">
-                            ${v.status}
+                            ${isPaid ? 'bg-green-100 text-green-700' : 'bg-red-100 text-red-700'}">
+                            ${escapeHtml(v.status)}
                         </span>
                     </td>
                     <td class="px-8 py-6 text-right">
-                        <button class="w-10 h-10 inline-flex items-center justify-center rounded-xl bg-blue-50 text-blue-600 hover:bg-blue-600 hover:text-white transition active:scale-95 shadow-sm shadow-blue-100">
-                            <i class="fa-solid fa-file-invoice-dollar text-lg"></i>
-                        </button>
+                        ${isPaid ? `
+                            <button type="button" data-action="receipt" data-id="${escapeHtml(v._id)}" title="Download / Print Receipt" class="w-10 h-10 inline-flex items-center justify-center rounded-xl bg-blue-50 text-blue-600 hover:bg-blue-600 hover:text-white transition active:scale-95 shadow-sm shadow-blue-100">
+                                <i class="fa-solid fa-file-invoice-dollar text-lg"></i>
+                            </button>
+                        ` : `
+                            <button type="button" disabled title="Receipt available after payment" class="px-3 py-2 inline-flex items-center justify-center rounded-xl bg-gray-100 text-gray-400 text-[10px] font-black uppercase tracking-widest cursor-not-allowed">
+                                Unpaid
+                            </button>
+                        `}
                     </td>
                 </tr>
-            `).join('');
+                `;
+            }).join('');
         }
 
         async function fetchProfile() {
             try {
                 const response = await fetch('/api/student/profile');
+                if (!response.ok) {
+                    if (response.status === 401 || response.status === 403) {
+                        window.location.href = '/api/auth/login';
+                    }
+                    return;
+                }
                 const { user } = await response.json();
+                currentStudent = user;
                 if (window.initSocket) window.initSocket(user);
                 customElements.whenDefined('ui-navbar').then(() => {
-                    document.querySelector('ui-navbar').renderLinks(user);
+                    document.querySelector('ui-navbar')?.renderLinks(user);
                 });
-            } catch (err) {}
+            } catch (err) {
+                console.error('Failed to load profile:', err);
+            }
         }
 
         fetchProfile();

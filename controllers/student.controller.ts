@@ -10,12 +10,73 @@ import { Material } from '../schemas/models/material.model.js';
 import { Quiz, QuizAttempt } from '../schemas/models/quiz.model.js';
 import { Message } from '../schemas/models/message.model.js';
 import { Notice } from '../schemas/models/notice.model.js';
+import { EnrollmentRequest } from '../schemas/models/enrollmentRequest.model.js';
 import { NotificationService } from '../services/notification.service.js';
 import { mailService, getPortalBaseUrl } from '../services/mail.service.js';
 import { emailTemplates } from '../services/emailTemplates.js';
-import { canDirectMessage } from '../services/messaging.service.js';
+import { canDirectMessage, validateAttachments } from '../services/messaging.service.js';
+import { sanityService } from '../services/sanity.service.js';
 import mongoose from 'mongoose';
 import chalk from 'chalk';
+
+function parseBoundedLimit(raw: unknown, defaultLimit = 100, maxLimit = 200): number {
+    const parsed = parseInt(String(raw || ''), 10);
+    if (Number.isNaN(parsed) || parsed <= 0) return defaultLimit;
+    return Math.min(parsed, maxLimit);
+}
+
+/**
+ * Student-safe quiz DTO: strips correctAnswer from every question and exposes total maxPoints.
+ */
+export function toStudentSafeQuiz(quiz: any) {
+    const obj = typeof quiz?.toObject === 'function' ? quiz.toObject() : { ...quiz };
+    const safeQuestions = Array.isArray(obj.questions)
+        ? obj.questions.map((q: any) => ({
+            _id: q._id,
+            questionText: q.questionText,
+            options: Array.isArray(q.options) ? q.options : [],
+            points: typeof q.points === 'number' && q.points > 0 ? q.points : 1,
+        }))
+        : [];
+    const maxPoints = safeQuestions.reduce((sum: number, q: any) => sum + (q.points || 1), 0);
+
+    return {
+        ...obj,
+        questions: safeQuestions,
+        maxPoints,
+    };
+}
+
+export function buildStudentNoticeQuery(studentClassId: unknown, now: Date) {
+    const classScope = studentClassId
+        ? {
+            $or: [
+                { targetClass: { $exists: false } },
+                { targetClass: null },
+                { targetClass: studentClassId },
+            ],
+        }
+        : {
+            $or: [
+                { targetClass: { $exists: false } },
+                { targetClass: null },
+            ],
+        };
+
+    return {
+        $and: [
+            { audience: { $in: ['all', 'students'] } },
+            {
+                $or: [
+                    { expiryDate: { $exists: false } },
+                    { expiryDate: null },
+                    { expiryDate: { $gte: now } },
+                ],
+            },
+            classScope,
+        ],
+    };
+}
 
 function getRequestBaseUrl(req: any): string {
     const protocol = String(req.headers?.['x-forwarded-proto'] || req.protocol || 'https');
@@ -55,39 +116,71 @@ export const updateMyDetails = async (req: any, res: Response) => {
 export const enrollCourse = async (req: any, res: Response) => {
     try {
         const { courseId } = req.params;
-        const course = await Course.findById(courseId);
-        if (!course) return res.status(404).json({ message: 'Course not found' });
+        const studentId = String(req.user.id);
 
-        if (course.enrolledStudents.includes(req.user.id)) {
-            return res.status(400).json({ message: 'Already enrolled' });
+        if (!mongoose.Types.ObjectId.isValid(String(courseId))) {
+            return res.status(400).json({ message: 'Invalid course ID' });
         }
 
-        course.enrolledStudents.push(req.user.id);
-        await course.save();
+        const course: any = await Course.findById(courseId);
+        if (!course) return res.status(404).json({ message: 'Course not found' });
 
-        // Notify Admins, Teacher, and Parent (in-app + email); send email-only confirmation to Student
+        const alreadyEnrolled =
+            course.enrolledStudents?.some((id: any) => String(id) === studentId) ||
+            course.batches?.some((b: any) => b.students?.some((id: any) => String(id) === studentId));
+        if (alreadyEnrolled) {
+            return res.status(400).json({ message: 'Already enrolled in this Course' });
+        }
+
+        // Route course enrollment atomically through the canonical EnrollmentRequest workflow (no bypass, race-safe)
+        const upsertResult: any = await EnrollmentRequest.findOneAndUpdate(
+            {
+                student: studentId,
+                targetType: 'Course',
+                targetId: courseId,
+                status: 'pending',
+            },
+            {
+                $setOnInsert: {
+                    student: studentId,
+                    targetType: 'Course',
+                    targetId: courseId,
+                    status: 'pending',
+                    feeAtTimeOfApplication: Number(course.enrollmentFee || 0),
+                    appliedAt: new Date(),
+                },
+            },
+            { upsert: true, new: true, includeResultMetadata: true }
+        );
+        if (upsertResult?.lastErrorObject?.updatedExisting) {
+            return res.status(409).json({
+                message: 'You already have a pending enrollment application for this Course',
+                request: upsertResult.value,
+            });
+        }
+        const request = upsertResult?.value ?? upsertResult;
+
         try {
-            const student = await User.findById(req.user.id).select('name email role parent notificationPrefs');
+            const student = await User.findById(studentId).select('name email role parent notificationPrefs');
             const studentName = student?.name || 'A student';
             const baseUrl = getRequestBaseUrl(req);
 
             const tasks: Promise<unknown>[] = [
                 NotificationService.notifyAdmins({
                     type: 'ENROLLMENT',
-                    title: `New Course Enrollment: ${course.title}`,
-                    content: `${studentName} has enrolled in "${course.title}".`,
+                    title: `New Enrollment Request: ${course.title}`,
+                    content: `${studentName} applied to enroll in Course "${course.title}".`,
                     data: {
                         template: 'enrollment',
-                        status: 'Enrolled',
+                        status: 'Pending Review',
                         targetType: 'Course',
                         targetName: course.title,
                         applicantName: studentName,
+                        requestId: request._id,
                         isAdminAlert: true,
-                        courseId: course._id,
-                        studentId: req.user.id,
                         baseUrl,
                     },
-                    priority: 'medium',
+                    priority: 'high',
                     baseUrl,
                 }),
             ];
@@ -96,38 +189,17 @@ export const enrollCourse = async (req: any, res: Response) => {
                 tasks.push(
                     mailService.sendMail({
                         to: student.email,
-                        subject: `[MIFL] Enrollment Confirmed: ${course.title}`,
+                        subject: `[MIFL] Enrollment Application Submitted: ${course.title}`,
                         html: emailTemplates.enrollmentUpdate(
                             {
-                                status: 'Approved',
+                                status: 'Pending Review',
                                 targetType: 'Course',
                                 targetName: course.title,
-                                remarks: `You are now enrolled in "${course.title}".`,
+                                remarks: `Your enrollment application for Course "${course.title}" has been submitted and is pending administrator review.`,
                             },
                             student.role || 'student',
                             baseUrl
                         ),
-                    })
-                );
-            }
-
-            if (course.teacher) {
-                tasks.push(
-                    NotificationService.send({
-                        recipient: course.teacher as any,
-                        type: 'ENROLLMENT',
-                        title: `New Student Enrolled: ${studentName}`,
-                        content: `${studentName} has enrolled in your course "${course.title}".`,
-                        data: {
-                            template: 'enrollment',
-                            status: 'Approved',
-                            targetType: 'Course',
-                            targetName: course.title,
-                            applicantName: studentName,
-                            isTeacher: true,
-                            baseUrl,
-                        },
-                        priority: 'medium',
                     })
                 );
             }
@@ -137,11 +209,11 @@ export const enrollCourse = async (req: any, res: Response) => {
                     NotificationService.send({
                         recipient: student.parent as any,
                         type: 'ENROLLMENT',
-                        title: `Child Enrolled in Course: ${course.title}`,
-                        content: `${studentName} has enrolled in the course "${course.title}".`,
+                        title: `Child Enrollment Application: ${course.title}`,
+                        content: `${studentName} submitted an enrollment application for Course "${course.title}".`,
                         data: {
                             template: 'enrollment',
-                            status: 'Approved',
+                            status: 'Pending Review',
                             targetType: 'Course',
                             targetName: course.title,
                             applicantName: studentName,
@@ -158,7 +230,10 @@ export const enrollCourse = async (req: any, res: Response) => {
             console.error('[Student Controller] Enrollment notification error:', err);
         }
 
-        res.status(200).json({ message: 'Enrolled successfully' });
+        res.status(202).json({
+            message: 'Enrollment application submitted and pending administrator approval',
+            request,
+        });
     } catch (error) {
         res.status(500).json({ message: 'Internal server error' });
     }
@@ -166,7 +241,12 @@ export const enrollCourse = async (req: any, res: Response) => {
 
 export const getMyAttendance = async (req: any, res: Response) => {
     try {
-        const records = await Attendance.find({ student: req.user.id }).populate('course', 'title');
+        const limit = parseBoundedLimit(req.query?.limit, 200, 500);
+        const records = await Attendance.find({ student: req.user.id })
+            .populate('course', 'title')
+            .populate('class', 'name gradeLevel section')
+            .sort({ date: -1 })
+            .limit(limit);
         res.status(200).json({ records });
     } catch (error) {
         res.status(500).json({ message: 'Internal server error' });
@@ -175,10 +255,14 @@ export const getMyAttendance = async (req: any, res: Response) => {
 
 export const getMyResults = async (req: any, res: Response) => {
     try {
-        const results = await Grade.find({ student: req.user.id }).populate({
-            path: 'exam',
-            populate: { path: 'course', select: 'title' }
-        });
+        const limit = parseBoundedLimit(req.query?.limit, 100, 300);
+        const results = await Grade.find({ student: req.user.id })
+            .populate({
+                path: 'exam',
+                populate: { path: 'course', select: 'title' }
+            })
+            .sort({ createdAt: -1 })
+            .limit(limit);
         res.status(200).json({ results });
     } catch (error) {
         res.status(500).json({ message: 'Internal server error' });
@@ -190,7 +274,10 @@ export const getMyResults = async (req: any, res: Response) => {
  */
 export const getMyFees = async (req: any, res: Response) => {
     try {
-        const vouchers = await Fee.find({ student: req.user.id }).sort({ dueDate: -1 });
+        const limit = parseBoundedLimit(req.query?.limit, 100, 300);
+        const vouchers = await Fee.find({ student: req.user.id })
+            .sort({ dueDate: -1 })
+            .limit(limit);
         res.status(200).json({ vouchers });
     } catch (error) {
         res.status(500).json({ message: 'Internal server error' });
@@ -202,18 +289,87 @@ export const getMyFees = async (req: any, res: Response) => {
  */
 export const getMyAssignments = async (req: any, res: Response) => {
     try {
-        const user = await User.findById(req.user.id);
-        if (!user || !user.currentClass) return res.status(200).json({ assignments: [], submissions: [] });
+        const studentId = String(req.user.id);
+        const limit = parseBoundedLimit(req.query?.limit, 100, 200);
 
-        const assignments = await Assignment.find({ class: user.currentClass })
+        const [user, enrolledCourses] = await Promise.all([
+            User.findById(studentId).select('currentClass'),
+            Course.find({
+                $or: [
+                    { enrolledStudents: studentId },
+                    { 'batches.students': studentId },
+                ],
+            }).select('_id batches'),
+        ]);
+
+        const courseIds = enrolledCourses.map((c) => c._id);
+        const studentBatchIds: mongoose.Types.ObjectId[] = [];
+        for (const c of enrolledCourses) {
+            c.batches?.forEach((b: any) => {
+                if (b._id && b.students?.some((s: any) => String(s) === studentId)) {
+                    studentBatchIds.push(b._id);
+                }
+            });
+        }
+
+        const eligibilityClauses: Record<string, unknown>[] = [];
+        if (user?.currentClass) {
+            eligibilityClauses.push({ class: user.currentClass });
+        }
+        if (courseIds.length > 0) {
+            eligibilityClauses.push({
+                course: { $in: courseIds },
+                $or: [
+                    { batch: { $exists: false } },
+                    { batch: null },
+                    ...(studentBatchIds.length > 0 ? [{ batch: { $in: studentBatchIds } }] : []),
+                ],
+            });
+        }
+
+        if (eligibilityClauses.length === 0) {
+            return res.status(200).json({ assignments: [], submissions: [] });
+        }
+
+        const assignments = await Assignment.find({
+            isArchived: { $ne: true },
+            $or: eligibilityClauses,
+        })
             .populate('course', 'title')
-            .populate('teacher', 'name');
-            
-        // Fetch student submissions for these assignments
-        const submissions = await Submission.find({ student: req.user.id });
+            .populate('class', 'name')
+            .populate('teacher', 'name')
+            .sort({ dueDate: 1 })
+            .limit(limit);
+
+        const assignmentIds = assignments.map((a) => a._id);
+        const submissions = assignmentIds.length > 0
+            ? await Submission.find({ student: studentId, assignment: { $in: assignmentIds } })
+            : [];
 
         res.status(200).json({ assignments, submissions });
     } catch (error) {
+        console.error(chalk.red('[Student Controller] getMyAssignments error:'), error);
+        res.status(500).json({ message: 'Internal server error' });
+    }
+};
+
+export const uploadAssignmentAttachment = async (req: Request, res: Response) => {
+    try {
+        if (!req.file) {
+            return res.status(400).json({ message: 'No file uploaded' });
+        }
+        if (!sanityService.isConfigured()) {
+            return res.status(503).json({ message: 'File storage service is not configured' });
+        }
+
+        const asset = await sanityService.uploadAsset(req.file.buffer, req.file.originalname, req.file.mimetype);
+        res.status(201).json({
+            url: asset.url,
+            filename: req.file.originalname,
+            contentType: req.file.mimetype,
+        });
+    } catch (error) {
+        console.error(chalk.red('[Student Controller] uploadAssignmentAttachment error:'), error);
         res.status(500).json({ message: 'Internal server error' });
     }
 };
@@ -221,67 +377,116 @@ export const getMyAssignments = async (req: any, res: Response) => {
 export const submitAssignment = async (req: any, res: Response) => {
     try {
         const { assignmentId } = req.params;
-        
+        const studentId = String(req.user.id);
+
+        if (!mongoose.Types.ObjectId.isValid(String(assignmentId))) {
+            return res.status(400).json({ message: 'Invalid assignment ID' });
+        }
+
+        const assignment: any = await Assignment.findById(assignmentId).populate('course', 'title enrolledStudents batches');
+        if (!assignment || assignment.isArchived) {
+            return res.status(404).json({ message: 'Assignment not found' });
+        }
+
+        // Verify student eligibility (class OR course/batch membership)
+        const studentDoc = await User.findById(studentId).select('name email role currentClass notificationPrefs');
+        const matchesClass = Boolean(
+            assignment.class &&
+            studentDoc?.currentClass &&
+            String(studentDoc.currentClass) === String(assignment.class)
+        );
+        const courseObj = assignment.course as any;
+        const inCourseRoster = Boolean(
+            courseObj?.enrolledStudents?.some((s: any) => String(s) === studentId) ||
+            courseObj?.batches?.some((b: any) => b.students?.some((s: any) => String(s) === studentId))
+        );
+        const matchesBatch = !assignment.batch || Boolean(
+            courseObj?.batches?.some(
+                (b: any) => String(b._id) === String(assignment.batch) && b.students?.some((s: any) => String(s) === studentId)
+            )
+        );
+
+        if (!matchesClass && !(inCourseRoster && matchesBatch)) {
+            return res.status(403).json({ message: 'You are not eligible to submit this assignment' });
+        }
+
+        // Prevent overwriting already-graded submissions
+        const existingSubmission = await Submission.findOne({ assignment: assignmentId, student: studentId });
+        if (existingSubmission && existingSubmission.status === 'graded') {
+            return res.status(400).json({ message: 'This submission has already been graded and cannot be modified' });
+        }
+
+        // Strict field allowlist (NEVER accept grade, feedback, gradedBy, or caller status)
+        const content = typeof req.body?.content === 'string' ? req.body.content.trim() : '';
+        const validatedAttachments = validateAttachments(req.body?.attachments);
+        if (!validatedAttachments.valid) {
+            return res.status(400).json({ message: validatedAttachments.error });
+        }
+
+        if (!content && validatedAttachments.urls.length === 0) {
+            return res.status(400).json({ message: 'Submission text or attachment is required' });
+        }
+
+        const now = new Date();
+        const computedStatus = assignment.dueDate && now > new Date(assignment.dueDate) ? 'late' : 'submitted';
+
         const submission = await Submission.findOneAndUpdate(
-            { assignment: assignmentId, student: req.user.id },
-            { 
-                ...req.body, 
-                submittedAt: new Date(),
-                status: 'pending' 
+            { assignment: assignmentId, student: studentId },
+            {
+                $set: {
+                    content,
+                    attachments: validatedAttachments.urls,
+                    submittedAt: now,
+                    status: computedStatus,
+                },
             },
-            { upsert: true, new: true }
+            { upsert: true, new: true, runValidators: true }
         );
 
         // Notify teacher (in-app + email); send email-only submission receipt to student
-        const [assignment, studentDoc] = await Promise.all([
-            Assignment.findById(assignmentId).populate('course', 'title'),
-            User.findById(req.user.id).select('name email role notificationPrefs'),
-        ]);
-        if (assignment) {
-            const baseUrl = getRequestBaseUrl(req);
-            const courseTitle = (assignment.course as any)?.title;
-            const studentName = studentDoc?.name || 'A student';
+        const baseUrl = getRequestBaseUrl(req);
+        const courseTitle = courseObj?.title;
+        const studentName = studentDoc?.name || 'A student';
 
-            const submitTasks: Promise<unknown>[] = [
-                NotificationService.send({
-                    recipient: new mongoose.Types.ObjectId(assignment.teacher) as any,
-                    type: 'ACADEMIC',
-                    title: `New Assignment Submission: ${assignment.title}`,
-                    content: `${studentName} submitted the assignment "${assignment.title}".`,
-                    data: {
-                        title: assignment.title,
-                        course: courseTitle,
-                        studentName,
-                        assignmentId: assignment._id,
-                        submissionId: submission._id,
-                        studentId: req.user.id,
-                        baseUrl,
-                    },
-                    priority: 'medium'
-                }),
-            ];
+        const submitTasks: Promise<unknown>[] = [
+            NotificationService.send({
+                recipient: new mongoose.Types.ObjectId(assignment.teacher) as any,
+                type: 'ACADEMIC',
+                title: `New Assignment Submission: ${assignment.title}`,
+                content: `${studentName} submitted the assignment "${assignment.title}".`,
+                data: {
+                    title: assignment.title,
+                    course: courseTitle,
+                    studentName,
+                    assignmentId: assignment._id,
+                    submissionId: submission._id,
+                    studentId,
+                    baseUrl,
+                },
+                priority: 'medium'
+            }),
+        ];
 
-            if (studentDoc?.email && studentDoc.notificationPrefs?.email !== false) {
-                submitTasks.push(
-                    mailService.sendMail({
-                        to: studentDoc.email,
-                        subject: `[MIFL] Assignment Submitted: ${assignment.title}`,
-                        html: emailTemplates.academicUpdate(
-                            `Assignment Submitted: ${assignment.title}`,
-                            {
-                                title: assignment.title,
-                                course: courseTitle,
-                                description: `Your submission for "${assignment.title}" has been received.`,
-                            },
-                            studentDoc.role || 'student',
-                            baseUrl
-                        ),
-                    })
-                );
-            }
-
-            await Promise.allSettled(submitTasks);
+        if (studentDoc?.email && studentDoc.notificationPrefs?.email !== false) {
+            submitTasks.push(
+                mailService.sendMail({
+                    to: studentDoc.email,
+                    subject: `[MIFL] Assignment Submitted: ${assignment.title}`,
+                    html: emailTemplates.academicUpdate(
+                        `Assignment Submitted: ${assignment.title}`,
+                        {
+                            title: assignment.title,
+                            course: courseTitle,
+                            description: `Your submission for "${assignment.title}" has been received.`,
+                        },
+                        studentDoc.role || 'student',
+                        baseUrl
+                    ),
+                })
+            );
         }
+
+        await Promise.allSettled(submitTasks);
 
         res.status(201).json({ message: 'Assignment submitted', submission });
     } catch (error) {
@@ -292,25 +497,33 @@ export const submitAssignment = async (req: any, res: Response) => {
 
 export const getMyMaterials = async (req: any, res: Response) => {
     try {
-        const user = await User.findById(req.user.id);
-
-        // Find courses where student is enrolled
-        const courses = await Course.find({ enrolledStudents: req.user.id });
+        const studentId = String(req.user.id);
+        const limit = parseBoundedLimit(req.query?.limit, 100, 200);
+        const [user, courses] = await Promise.all([
+            User.findById(studentId).select('currentClass'),
+            Course.find({
+                $or: [
+                    { enrolledStudents: studentId },
+                    { 'batches.students': studentId },
+                ],
+            }).select('_id'),
+        ]);
         const courseIds = courses.map(c => c._id);
 
-        // Build the $or query conditions
-        const orConditions: any[] = [{ course: { $in: courseIds } }];
-        
-        // Only push the class condition if the user has a currentClass
-        if (user && user.currentClass) {
-            orConditions.push({ class: user.currentClass });
+        const orConditions: any[] = [];
+        if (courseIds.length > 0) orConditions.push({ course: { $in: courseIds } });
+        if (user?.currentClass) orConditions.push({ class: user.currentClass });
+
+        if (orConditions.length === 0) {
+            return res.status(200).json({ materials: [] });
         }
 
-        // Fetch materials for enrolled courses OR the current class
         const materials = await Material.find({ $or: orConditions })
             .populate('course', 'title')
             .populate('class', 'name')
-            .populate('teacher', 'name');
+            .populate('teacher', 'name')
+            .sort({ createdAt: -1 })
+            .limit(limit);
 
         res.status(200).json({ materials });
     } catch (error) {
@@ -323,13 +536,32 @@ export const getMyMaterials = async (req: any, res: Response) => {
  */
 export const getAvailableQuizzes = async (req: any, res: Response) => {
     try {
-        const courses = await Course.find({ enrolledStudents: req.user.id });
+        const studentId = String(req.user.id);
+        const limit = parseBoundedLimit(req.query?.limit, 50, 100);
+        const courses = await Course.find({
+            $or: [
+                { enrolledStudents: studentId },
+                { 'batches.students': studentId },
+            ],
+        }).select('_id');
         const courseIds = courses.map(c => c._id);
 
-        const quizzes = await Quiz.find({ course: { $in: courseIds }, isActive: true })
-            .populate('course', 'title');
-            
-        const attempts = await QuizAttempt.find({ student: req.user.id });
+        if (courseIds.length === 0) {
+            return res.status(200).json({ quizzes: [], attempts: [] });
+        }
+
+        const rawQuizzes = await Quiz.find({ course: { $in: courseIds }, isActive: true })
+            .populate('course', 'title')
+            .sort({ startTime: -1 })
+            .limit(limit);
+
+        // Strip answer keys from student-facing quiz payloads
+        const quizzes = rawQuizzes.map((q) => toStudentSafeQuiz(q));
+        const quizIds = rawQuizzes.map((q) => q._id);
+        const attempts = quizIds.length > 0
+            ? await QuizAttempt.find({ student: studentId, quiz: { $in: quizIds } })
+            : [];
+
         res.status(200).json({ quizzes, attempts });
     } catch (error) {
         res.status(500).json({ message: 'Internal server error' });
@@ -339,42 +571,105 @@ export const getAvailableQuizzes = async (req: any, res: Response) => {
 export const attemptQuiz = async (req: any, res: Response) => {
     try {
         const { quizId } = req.params;
-        const { answers } = req.body; 
+        const { answers, isAutoSubmit } = req.body || {};
+        const studentId = String(req.user.id);
+
+        if (!mongoose.Types.ObjectId.isValid(String(quizId))) {
+            return res.status(400).json({ message: 'Invalid quiz ID' });
+        }
 
         const quiz = await Quiz.findById(quizId);
         if (!quiz) return res.status(404).json({ message: 'Quiz not found' });
         if (!quiz.isActive) return res.status(400).json({ message: 'Quiz is no longer active' });
 
-        const existingAttempt = await QuizAttempt.findOne({ quiz: quizId, student: req.user.id });
+        // Verify course enrollment
+        const isEnrolled = await Course.exists({
+            _id: quiz.course,
+            $or: [
+                { enrolledStudents: studentId },
+                { 'batches.students': studentId },
+            ],
+        });
+        if (!isEnrolled) {
+            return res.status(403).json({ message: 'You are not enrolled in the course for this quiz' });
+        }
+
+        // Enforce schedule startTime and duration window server-side (60s grace buffer for network latency/auto-submit)
+        const now = new Date();
+        if (quiz.startTime) {
+            const startMs = new Date(quiz.startTime).getTime();
+            if (Number.isFinite(startMs)) {
+                if (now.getTime() < startMs) {
+                    return res.status(400).json({ message: 'This quiz has not started yet' });
+                }
+                const durationMins = Number(quiz.duration);
+                if (Number.isFinite(durationMins) && durationMins > 0) {
+                    const graceMs = 60 * 1000;
+                    const endMs = startMs + durationMins * 60 * 1000 + graceMs;
+                    if (now.getTime() > endMs) {
+                        return res.status(400).json({ message: 'Quiz submission window has closed' });
+                    }
+                }
+            }
+        }
+
+        const existingAttempt = await QuizAttempt.findOne({ quiz: quizId, student: studentId });
         if (existingAttempt) {
             return res.status(400).json({ message: 'Quiz already attempted' });
         }
 
-        let score = 0;
-        if (answers && Array.isArray(answers)) {
-            answers.forEach((ans: any) => {
-                const question = quiz.questions[ans.questionIndex];
-                if (question && question.correctAnswer === ans.selectedOption) {
-                    score += (question.points || 1);
-                }
-            });
+        if (!Array.isArray(answers)) {
+            return res.status(400).json({ message: 'Answers array is required' });
         }
+
+        // Validate and deduplicate answers by questionIndex so duplicate indices cannot inflate score
+        const answerMap = new Map<number, number>();
+        for (const ans of answers) {
+            const qIdx = Number(ans?.questionIndex);
+            const selOpt = Number(ans?.selectedOption);
+            if (!Number.isInteger(qIdx) || qIdx < 0 || qIdx >= quiz.questions.length) {
+                return res.status(400).json({ message: `Invalid question index: ${ans?.questionIndex}` });
+            }
+            const question = quiz.questions[qIdx];
+            if (!question || !Number.isInteger(selOpt) || selOpt < 0 || selOpt >= question.options.length) {
+                return res.status(400).json({ message: `Invalid selected option for question ${qIdx + 1}` });
+            }
+            answerMap.set(qIdx, selOpt);
+        }
+
+        if (!isAutoSubmit && answerMap.size < quiz.questions.length) {
+            return res.status(400).json({ message: 'Please answer all questions before submitting' });
+        }
+
+        let score = 0;
+        const sanitizedAnswers: Array<{ questionIndex: number; selectedOption: number }> = [];
+        let maxScore = 0;
+
+        quiz.questions.forEach((question, qIdx) => {
+            const pts = typeof question.points === 'number' && question.points > 0 ? question.points : 1;
+            maxScore += pts;
+            const selectedOption = answerMap.get(qIdx);
+            if (selectedOption !== undefined) {
+                sanitizedAnswers.push({ questionIndex: qIdx, selectedOption });
+                if (question.correctAnswer === selectedOption) {
+                    score += pts;
+                }
+            }
+        });
 
         const attempt = await QuizAttempt.create({
             quiz: quizId,
-            student: req.user.id,
-            answers: answers || [],
-            score
+            student: studentId,
+            answers: sanitizedAnswers,
+            score,
+            submittedAt: now,
         });
 
         // Notify Student, Linked Parent, and Quiz Teacher with quiz result
         try {
-            const maxScore = Array.isArray(quiz.questions)
-                ? quiz.questions.reduce((sum: number, q: any) => sum + (q.points || 1), 0)
-                : 0;
             const percentage = maxScore > 0 ? Math.round((score / maxScore) * 100) : undefined;
             const [studentDoc, courseDoc] = await Promise.all([
-                User.findById(req.user.id).select('name parent'),
+                User.findById(studentId).select('name parent'),
                 quiz.course ? Course.findById(quiz.course).select('title') : Promise.resolve(null),
             ]);
             const studentName = studentDoc?.name || 'Student';
@@ -383,7 +678,7 @@ export const attemptQuiz = async (req: any, res: Response) => {
 
             const tasks: Promise<unknown>[] = [
                 NotificationService.send({
-                    recipient: req.user.id,
+                    recipient: studentId as any,
                     type: 'ACADEMIC',
                     title: `Quiz Result: ${quiz.title}`,
                     content: `You completed "${quiz.title}" and scored ${score}${maxScore ? ` / ${maxScore}` : ''}.`,
@@ -450,7 +745,7 @@ export const attemptQuiz = async (req: any, res: Response) => {
             console.error('[Student Controller] attemptQuiz notification error:', notifyErr);
         }
 
-        res.status(201).json({ message: 'Quiz attempt recorded', attempt });
+        res.status(201).json({ message: 'Quiz attempt recorded', attempt, maxPoints: maxScore });
     } catch (error) {
         res.status(500).json({ message: 'Internal server error' });
     }
@@ -461,19 +756,14 @@ export const attemptQuiz = async (req: any, res: Response) => {
  */
 export const getMyNotices = async (req: any, res: Response) => {
     try {
-        const studentClass = req.user.currentClass;
-        const now = new Date();
+        const limit = parseBoundedLimit(req.query?.limit, 100, 200);
+        const user = await User.findById(req.user.id).select('currentClass');
+        const query = buildStudentNoticeQuery(user?.currentClass, new Date());
 
-        const query: any = {
-            audience: { $in: ['all', 'students'] },
-            $or: [{ expiryDate: { $exists: false } }, { expiryDate: { $gte: now } }]
-        };
-        
-        if (studentClass) {
-            query.targetClass = studentClass;
-        }
-
-        const notices = await Notice.find(query).sort({ isPinned: -1, createdAt: -1 }).populate('author', 'name');
+        const notices = await Notice.find(query as Record<string, any>)
+            .sort({ isPinned: -1, createdAt: -1 })
+            .limit(limit)
+            .populate('author', 'name');
         res.status(200).json({ notices });
     } catch (error) {
         res.status(500).json({ message: 'Internal server error' });

@@ -109,6 +109,24 @@
             materials: []
         };
 
+        function escapeHtml(val) {
+            return String(val ?? '')
+                .replace(/&/g, '&amp;')
+                .replace(/</g, '&lt;')
+                .replace(/>/g, '&gt;')
+                .replace(/"/g, '&quot;')
+                .replace(/'/g, '&#39;');
+        }
+
+        function safeUrl(url) {
+            if (!url || typeof url !== 'string') return '#';
+            const trimmed = url.trim();
+            if (/^https?:\/\//i.test(trimmed) || (trimmed.startsWith('/') && !trimmed.startsWith('//'))) {
+                return trimmed;
+            }
+            return '#';
+        }
+
         const els = {
             modal: document.getElementById('uploadModal'),
             modalContent: document.getElementById('modalContent'),
@@ -127,6 +145,7 @@
                 const response = await fetch('/api/auth/me');
                 if (!response.ok) { window.location.href = '/api/auth/login'; return; }
                 const { user } = await response.json();
+                if (user.role !== 'teacher' && user.role !== 'admin') { window.location.href = '/'; return; }
                 if (window.initSocket) window.initSocket(user);
                 
                 customElements.whenDefined('ui-navbar').then(() => {
@@ -158,17 +177,20 @@
         async function loadMaterials() {
             try {
                 const res = await fetch('/api/teacher/materials');
-                if (res.ok) {
-                    state.materials = (await res.json()).materials || [];
-                    renderMaterials();
+                if (!res.ok) {
+                    const err = await res.json().catch(() => ({}));
+                    showToast(err.message || 'Failed to load materials', 'error');
+                    return;
                 }
+                state.materials = (await res.json()).materials || [];
+                renderMaterials();
             } catch (err) { console.error(err); }
         }
 
         function updateDropdown(type) {
             const options = type === 'class' ? state.classes : state.courses;
-            els.targetSelect.innerHTML = `<option value="">Select a ${type}...</option>` + 
-                options.map(o => `<option value="${o._id}">${type === 'class' ? o.name : o.title}</option>`).join('');
+            els.targetSelect.innerHTML = `<option value="">Select a ${escapeHtml(type)}...</option>` + 
+                options.map(o => `<option value="${escapeHtml(o._id)}">${escapeHtml(type === 'class' ? o.name : o.title)}</option>`).join('');
         }
 
         function renderMaterials() {
@@ -179,14 +201,16 @@
             }
             els.emptyState.classList.add('hidden');
             
-            els.materialsList.innerHTML = state.materials.sort((a,b) => new Date(b.createdAt) - new Date(a.createdAt)).map(m => `
+            els.materialsList.innerHTML = state.materials.sort((a,b) => new Date(b.createdAt) - new Date(a.createdAt)).map(m => {
+                const href = safeUrl(m.fileUrl || m.link);
+                return `
                 <div class="flex items-center justify-between p-4 bg-gray-50/50 rounded-2xl border border-gray-100 hover:bg-white hover:shadow-md transition-all">
                     <div class="flex items-center gap-4">
                         <div class="w-12 h-12 rounded-xl bg-blue-50 text-blue-600 flex items-center justify-center text-xl shadow-sm border border-blue-100">
                             <i class="fa-solid fa-file-pdf"></i>
                         </div>
                         <div>
-                            <h4 class="font-bold text-gray-900">${m.title}</h4>
+                            <h4 class="font-bold text-gray-900">${escapeHtml(m.title)}</h4>
                             <div class="flex items-center gap-2 mt-1 text-[10px] font-black text-gray-400 uppercase tracking-widest">
                                 <span>${new Date(m.createdAt).toLocaleDateString()}</span>
                                 <span>&bull;</span>
@@ -195,18 +219,21 @@
                         </div>
                     </div>
                     <div class="flex items-center gap-2">
-                        <button data-action="edit" data-id="${m._id}" class="w-10 h-10 rounded-full bg-white border border-gray-100 flex items-center justify-center text-gray-400 hover:text-blue-600 hover:border-blue-200 hover:shadow-sm transition-all" title="Edit">
+                        <button data-action="edit" data-id="${escapeHtml(m._id)}" class="w-10 h-10 rounded-full bg-white border border-gray-100 flex items-center justify-center text-gray-400 hover:text-blue-600 hover:border-blue-200 hover:shadow-sm transition-all" title="Edit">
                             <i class="fa-solid fa-pen pointer-events-none"></i>
                         </button>
-                        <button data-action="delete" data-id="${m._id}" class="w-10 h-10 rounded-full bg-white border border-gray-100 flex items-center justify-center text-gray-400 hover:text-red-600 hover:border-red-200 hover:shadow-sm transition-all" title="Delete">
+                        <button data-action="delete" data-id="${escapeHtml(m._id)}" class="w-10 h-10 rounded-full bg-white border border-gray-100 flex items-center justify-center text-gray-400 hover:text-red-600 hover:border-red-200 hover:shadow-sm transition-all" title="Delete">
                             <i class="fa-solid fa-trash pointer-events-none"></i>
                         </button>
-                        <a href="${m.fileUrl || m.link || '#'}" target="_blank" class="w-10 h-10 rounded-full bg-white border border-gray-100 flex items-center justify-center text-gray-400 hover:text-green-600 hover:border-green-200 hover:shadow-sm transition-all" title="Download">
-                            <i class="fa-solid fa-download"></i>
-                        </a>
+                        ${href !== '#' ? `
+                            <a href="${escapeHtml(href)}" target="_blank" rel="noopener noreferrer" class="w-10 h-10 rounded-full bg-white border border-gray-100 flex items-center justify-center text-gray-400 hover:text-green-600 hover:border-green-200 hover:shadow-sm transition-all" title="Download">
+                                <i class="fa-solid fa-download"></i>
+                            </a>
+                        ` : ''}
                     </div>
                 </div>
-            `).join('');
+            `;
+            }).join('');
         }
 
         function handleEdit(id) {

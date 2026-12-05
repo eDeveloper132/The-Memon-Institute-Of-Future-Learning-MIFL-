@@ -18,7 +18,7 @@ import chatRoutes from "./routes/chat.routes.js";
 import enrollmentRoutes from "./routes/enrollment.routes.js";
 import notificationRoutes from "./routes/notification.routes.js";
 import publicRoutes from "./routes/public.routes.js";
-import { authenticate } from "./middlewares/auth.js";
+import { authenticate, authorize } from "./middlewares/auth.js";
 
 import { setupSocket } from "./socket.js";
 
@@ -61,6 +61,15 @@ app.use((req, res, next) => {
 // API Routes
 app.use("/api/auth", authRoutes);
 app.use("/api/public", publicRoutes);
+
+// Protect all /protected/** static views with authentication and role checks BEFORE express.static
+app.use("/protected", authenticate);
+app.use("/protected/admin", authorize("admin"));
+app.use("/protected/teacher", authorize("teacher", "admin"));
+app.use("/protected/staff", authorize("teacher", "admin"));
+app.use("/protected/student", authorize("student", "admin"));
+app.use("/protected/parent", authorize("parent", "admin"));
+
 app.use(express.static(path.join(process.cwd(), "public")));
 
 

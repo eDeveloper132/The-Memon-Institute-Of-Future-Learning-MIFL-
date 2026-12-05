@@ -51,6 +51,24 @@
         
         let allNotices = [];
 
+        function escapeHtml(val) {
+            return String(val ?? '')
+                .replace(/&/g, '&amp;')
+                .replace(/</g, '&lt;')
+                .replace(/>/g, '&gt;')
+                .replace(/"/g, '&quot;')
+                .replace(/'/g, '&#39;');
+        }
+
+        function safeUrl(url) {
+            if (!url || typeof url !== 'string') return '#';
+            const trimmed = url.trim();
+            if (/^https?:\/\//i.test(trimmed) || (trimmed.startsWith('/') && !trimmed.startsWith('//'))) {
+                return trimmed;
+            }
+            return '#';
+        }
+
         const typeIcons = {
             academic: { icon: 'fa-book', color: 'blue' },
             exam: { icon: 'fa-file-pen', color: 'red' },
@@ -64,13 +82,16 @@
                 const response = await fetch('/api/student/notices');
                 if (response.ok) {
                     const { notices } = await response.json();
-                    allNotices = notices;
+                    allNotices = notices || [];
                     renderNotices(allNotices);
                 } else if (response.status === 403) {
                     noticesList.innerHTML = '<div class="bg-red-50 p-10 rounded-3xl text-center text-red-600 font-bold border border-red-100 shadow-sm">Access Denied: You do not have permission to view these notices.</div>';
+                } else {
+                    noticesList.innerHTML = '<div class="bg-red-50 p-10 rounded-3xl text-center text-red-600 font-bold border border-red-100 shadow-sm">Failed to load notices. Please try again.</div>';
                 }
             } catch (err) {
                 console.error('Fetch error:', err);
+                noticesList.innerHTML = '<div class="bg-red-50 p-10 rounded-3xl text-center text-red-600 font-bold border border-red-100 shadow-sm">Network error loading notices.</div>';
             }
         }
 
@@ -89,6 +110,8 @@
                 const date = new Date(n.createdAt).toLocaleDateString('en-PK', { 
                     day: 'numeric', month: 'long', year: 'numeric' 
                 });
+                const safeAttachments = Array.isArray(n.attachments) ? n.attachments.filter(u => safeUrl(u) !== '#') : [];
+                const authorName = n.author?.name || 'Academic Administration';
 
                 return `
                     <div class="bg-white rounded-[2rem] shadow-sm border border-gray-100 p-8 hover:shadow-xl hover:shadow-blue-500/5 transition duration-300 group relative overflow-hidden">
@@ -104,20 +127,20 @@
                             </div>
                             <div class="flex-1 min-w-0">
                                 <div class="flex justify-between items-center mb-2">
-                                    <span class="text-[10px] font-black uppercase tracking-[0.2em] text-${config.color}-600 bg-${config.color}-50 px-3 py-1 rounded-full">${n.type || 'Announcement'}</span>
-                                    <span class="text-xs text-gray-400 font-bold">${date}</span>
+                                    <span class="text-[10px] font-black uppercase tracking-[0.2em] text-${config.color}-600 bg-${config.color}-50 px-3 py-1 rounded-full">${escapeHtml(n.type || 'Announcement')}</span>
+                                    <span class="text-xs text-gray-400 font-bold">${escapeHtml(date)}</span>
                                 </div>
-                                <h3 class="text-2xl font-black text-gray-900 mb-3 group-hover:text-blue-600 transition truncate">${n.title}</h3>
-                                <p class="text-gray-600 leading-relaxed mb-6 whitespace-pre-wrap">${n.content}</p>
+                                <h3 class="text-2xl font-black text-gray-900 mb-3 group-hover:text-blue-600 transition truncate">${escapeHtml(n.title)}</h3>
+                                <p class="text-gray-600 leading-relaxed mb-6 whitespace-pre-wrap">${escapeHtml(n.content)}</p>
                                 
-                                ${n.attachments && n.attachments.length > 0 ? `
+                                ${safeAttachments.length > 0 ? `
                                     <div class="mb-6 p-4 bg-gray-50 rounded-2xl border border-dashed border-gray-200">
                                         <h4 class="text-[10px] font-black text-gray-400 uppercase tracking-widest mb-3">Attachments</h4>
                                         <div class="flex flex-wrap gap-3">
-                                            ${n.attachments.map(url => `
-                                                <a href="${url}" target="_blank" class="flex items-center gap-2 px-4 py-2 bg-white border border-gray-100 rounded-xl text-xs font-bold text-gray-700 hover:text-blue-600 hover:border-blue-200 transition shadow-sm">
+                                            ${safeAttachments.map(url => `
+                                                <a href="${escapeHtml(safeUrl(url))}" target="_blank" rel="noopener noreferrer" class="flex items-center gap-2 px-4 py-2 bg-white border border-gray-100 rounded-xl text-xs font-bold text-gray-700 hover:text-blue-600 hover:border-blue-200 transition shadow-sm">
                                                     <i class="fa-solid fa-paperclip opacity-50"></i>
-                                                    <span>${url.split('/').pop()}</span>
+                                                    <span>${escapeHtml(String(url).split('/').pop() || 'Attachment')}</span>
                                                 </a>
                                             `).join('')}
                                         </div>
@@ -126,10 +149,10 @@
 
                                 <div class="flex items-center gap-3 border-t border-gray-50 pt-6">
                                     <div class="w-8 h-8 rounded-full bg-blue-50 text-blue-600 flex items-center justify-center text-xs font-black border border-blue-100">
-                                        ${n.author?.name ? n.author.name.charAt(0) : 'A'}
+                                        ${escapeHtml(authorName.charAt(0).toUpperCase())}
                                     </div>
                                     <div>
-                                        <p class="text-xs font-black text-gray-900">${n.author?.name || 'Academic Administration'}</p>
+                                        <p class="text-xs font-black text-gray-900">${escapeHtml(authorName)}</p>
                                         <p class="text-[10px] text-gray-400 font-bold uppercase tracking-tighter">Official Notice</p>
                                     </div>
                                 </div>
@@ -145,8 +168,8 @@
             const filterType = typeFilter.value;
 
             const filtered = allNotices.filter(n => {
-                const matchesSearch = n.title.toLowerCase().includes(searchTerm) || 
-                                     n.content.toLowerCase().includes(searchTerm);
+                const matchesSearch = String(n.title || '').toLowerCase().includes(searchTerm) || 
+                                     String(n.content || '').toLowerCase().includes(searchTerm);
                 const matchesType = filterType === 'all' || n.type === filterType;
                 return matchesSearch && matchesType;
             });
@@ -172,7 +195,10 @@
                 });
                 
                 fetchNotices();
-            } catch (err) {}
+            } catch (err) {
+                console.error('Failed to initialize notices page:', err);
+                showToast('Unable to verify session. Please refresh.', 'error');
+            }
         }
         fetchProfile();
     </script>

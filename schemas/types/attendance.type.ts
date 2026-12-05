@@ -4,8 +4,9 @@ export type AttendanceStatus = 'present' | 'absent' | 'late' | 'excused';
 
 export interface IAttendance extends Document {
     student: Types.ObjectId; // Ref to User
-    class: Types.ObjectId; // Ref to Class
+    class?: Types.ObjectId; // Ref to Class
     course?: Types.ObjectId; // Ref to Course (if tracking by subject)
+    batch?: Types.ObjectId; // Optional batch scope within class/course
     date: Date;
     checkIn?: Date;
     checkOut?: Date;

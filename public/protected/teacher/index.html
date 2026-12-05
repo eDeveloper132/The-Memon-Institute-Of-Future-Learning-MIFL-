@@ -19,10 +19,10 @@
         </div>
 
         <div class="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-6 mb-10">
-            <ui-card id="classesCard" title="Today's Classes" value="..." color="blue"></ui-card>
+            <ui-card id="classesCard" title="Assigned Classes" value="..." color="blue"></ui-card>
             <ui-card id="gradingCard" title="Pending Grading" value="..." color="orange"></ui-card>
             <ui-card id="studentsCard" title="Total Students" value="..." color="green"></ui-card>
-            <ui-card id="feedbackCard" title="Avg. Feedback" value="..." color="purple"></ui-card>
+            <ui-card id="coursesCard" title="Assigned Courses" value="..." color="purple"></ui-card>
         </div>
 
         <div class="grid grid-cols-1 lg:grid-cols-2 gap-8">
@@ -69,7 +69,16 @@
     </main>
 
     <script type="module">
-        import { showToast } from '/components/ui-components.js';
+        import { showToast } from '/components/ui-components.js?v=1.6';
+
+        function escapeHtml(val) {
+            return String(val ?? '')
+                .replace(/&/g, '&amp;')
+                .replace(/</g, '&lt;')
+                .replace(/>/g, '&gt;')
+                .replace(/"/g, '&quot;')
+                .replace(/'/g, '&#39;');
+        }
 
         async function fetchStats() {
             try {
@@ -85,10 +94,12 @@
                         }
                     };
 
-                    updateCard('classesCard', stats.classesCount);
-                    updateCard('gradingCard', stats.pendingGrading);
-                    updateCard('studentsCard', stats.totalStudents);
-                    updateCard('feedbackCard', "2"); // Placeholder
+                    updateCard('classesCard', stats.classesCount ?? 0);
+                    updateCard('gradingCard', stats.pendingGrading ?? 0);
+                    updateCard('studentsCard', stats.totalStudents ?? 0);
+                    updateCard('coursesCard', stats.coursesCount ?? 0);
+                } else {
+                    showToast('Failed to load dashboard statistics', 'error');
                 }
             } catch (err) {
                 console.error('Failed to fetch stats:', err);
@@ -102,7 +113,7 @@
                 if (!response.ok) throw new Error('Failed to fetch');
                 const { notifications } = await response.json();
 
-                if (notifications.length === 0) {
+                if (!notifications || notifications.length === 0) {
                     list.innerHTML = `
                         <div class="flex flex-col items-center justify-center py-12 text-gray-300 border-2 border-dashed border-gray-50 rounded-2xl">
                             <i class="fa-solid fa-check-circle text-2xl mb-2 text-green-200"></i>
@@ -126,11 +137,11 @@
                         <div class="flex items-start p-3 ${style.bg} rounded-xl border-l-4 ${style.border} group relative hover:shadow-sm transition-all">
                             <i class="fa-solid ${style.icon} ${style.iconColor} mt-1 mr-3 text-sm"></i>
                             <div class="flex-1 pr-6">
-                                <h4 class="text-xs font-bold text-gray-800 leading-tight">${n.title}</h4>
-                                <p class="text-[10px] text-gray-600 mt-0.5 line-clamp-2">${n.content}</p>
+                                <h4 class="text-xs font-bold text-gray-800 leading-tight">${escapeHtml(n.title)}</h4>
+                                <p class="text-[10px] text-gray-600 mt-0.5 line-clamp-2">${escapeHtml(n.content)}</p>
                                 <p class="text-[8px] text-gray-400 font-bold mt-1 uppercase">${new Date(n.createdAt).toLocaleTimeString([], {hour: '2-digit', minute:'2-digit'})}</p>
                             </div>
-                            <button data-id="${n._id}" class="mark-read-btn absolute top-2 right-2 text-gray-300 hover:text-blue-600 opacity-0 group-hover:opacity-100 transition">
+                            <button data-id="${escapeHtml(n._id)}" class="mark-read-btn absolute top-2 right-2 text-gray-300 hover:text-blue-600 opacity-0 group-hover:opacity-100 transition">
                                 <i class="fa-solid fa-circle-check"></i>
                             </button>
                         </div>
@@ -140,7 +151,7 @@
                 list.querySelectorAll('.mark-read-btn').forEach(btn => {
                     btn.onclick = async () => {
                         try {
-                            const res = await fetch(`/api/notifications/${btn.dataset.id}/read`, { method: 'PATCH' });
+                            const res = await fetch(`/api/notifications/${encodeURIComponent(btn.dataset.id)}/read`, { method: 'PATCH' });
                             if (res.ok) document.dispatchEvent(new CustomEvent('notificationsUpdated'));
                         } catch (err) { console.error(err); }
                     };
@@ -157,7 +168,7 @@
                     const { classes } = await res.json();
                     const list = document.getElementById('scheduleList');
                     
-                    if (classes.length === 0) {
+                    if (!classes || classes.length === 0) {
                         list.innerHTML = '<p class="text-gray-500 italic">No classes assigned yet.</p>';
                         return;
                     }
@@ -165,10 +176,10 @@
                     list.innerHTML = classes.map(c => `
                         <div class="p-4 bg-gray-50 rounded-xl border border-gray-100 hover:border-blue-200 transition group flex justify-between items-center">
                             <div>
-                                <p class="font-bold text-gray-800 group-hover:text-blue-600">${c.name} - ${c.section}</p>
-                                <p class="text-xs text-gray-500 font-medium">Grade ${c.gradeLevel} • ${c.students.length} Students</p>
+                                <p class="font-bold text-gray-800 group-hover:text-blue-600">${escapeHtml(c.name)} - ${escapeHtml(c.section)}</p>
+                                <p class="text-xs text-gray-500 font-medium">Grade ${escapeHtml(c.gradeLevel)} • ${(c.students || []).length} Students</p>
                             </div>
-                            <a href="/protected/teacher/attendance.html?classId=${c._id}" class="text-xs font-bold text-blue-600 hover:underline">Mark Attendance</a>
+                            <a href="/protected/teacher/attendance.html?classId=${encodeURIComponent(c._id)}" class="text-xs font-bold text-blue-600 hover:underline">Mark Attendance</a>
                         </div>
                     `).join('');
                 }

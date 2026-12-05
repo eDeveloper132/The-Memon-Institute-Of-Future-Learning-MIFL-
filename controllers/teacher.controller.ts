@@ -12,36 +12,127 @@ import { Message } from '../schemas/models/message.model.js';
 import { Notice } from '../schemas/models/notice.model.js';
 import { NotificationService } from '../services/notification.service.js';
 import { getPortalBaseUrl } from '../services/mail.service.js';
-import { sanityService } from '../services/sanity.service.js';
+import { sanityService, isSafeAssetUrl } from '../services/sanity.service.js';
 import { canDirectMessage } from '../services/messaging.service.js';
 import mongoose from 'mongoose';
 import chalk from 'chalk';
+
+const VALID_ATTENDANCE_STATUSES = new Set(['present', 'absent', 'late', 'excused']);
+const MAX_ACTIVITY_DURATION_MS = 24 * 60 * 60 * 1000;
 
 function getRequestBaseUrl(req: any): string {
     const protocol = String(req.headers?.['x-forwarded-proto'] || req.protocol || 'https');
     return getPortalBaseUrl(req.get?.('host'), protocol);
 }
 
-async function resolveTargetStudents(params: {
+function parseLimit(raw: unknown, defaultLimit = 100, maxLimit = 250): number {
+    const n = parseInt(String(raw || ''), 10);
+    if (Number.isNaN(n) || n <= 0) return defaultLimit;
+    return Math.min(n, maxLimit);
+}
+
+/**
+ * Shared resource-level authorization helper for teacher targets (class, course, optional batch).
+ * Prevents teachers from querying, mutating, or notifying cohorts they do not own,
+ * and rejects invalid/unknown batch IDs without silently widening the roster.
+ */
+async function authorizeTeacherTarget(
+    req: any,
+    params: { classId?: string; courseId?: string; batch?: string }
+): Promise<
+    | { ok: true; rosterIds: Set<string>; classDoc?: any; courseDoc?: any; matchedBatch?: any }
+    | { ok: false; status: number; message: string }
+> {
+    const teacherId = String(req.user.id);
+    const isAdmin = req.user.role === 'admin';
+    const rosterIds = new Set<string>();
+    let classDoc: any = null;
+    let courseDoc: any = null;
+    let matchedBatch: any = null;
+
+    if (!params.classId && !params.courseId) {
+        return { ok: false, status: 400, message: 'A valid class or course target is required' };
+    }
+
+    if (params.classId) {
+        if (!mongoose.Types.ObjectId.isValid(String(params.classId))) {
+            return { ok: false, status: 400, message: 'Invalid class ID' };
+        }
+        classDoc = await Class.findById(params.classId).select('name classTeacher students batches');
+        if (!classDoc) {
+            return { ok: false, status: 404, message: 'Class not found' };
+        }
+        if (!isAdmin && String(classDoc.classTeacher) !== teacherId) {
+            return { ok: false, status: 403, message: 'You are not assigned as teacher for this class' };
+        }
+    }
+
+    if (params.courseId) {
+        if (!mongoose.Types.ObjectId.isValid(String(params.courseId))) {
+            return { ok: false, status: 400, message: 'Invalid course ID' };
+        }
+        courseDoc = await Course.findById(params.courseId).select('title teacher enrolledStudents batches');
+        if (!courseDoc) {
+            return { ok: false, status: 404, message: 'Course not found' };
+        }
+        if (!isAdmin && String(courseDoc.teacher) !== teacherId) {
+            return { ok: false, status: 403, message: 'You are not assigned as instructor for this course' };
+        }
+    }
+
+    if (params.batch) {
+        const batchKey = String(params.batch);
+        const searchSource = courseDoc || classDoc;
+        const batches = Array.isArray(searchSource?.batches) ? searchSource.batches : [];
+        matchedBatch = batches.find(
+            (b: any) => String(b._id) === batchKey || (b.name && String(b.name) === batchKey)
+        );
+        if (!matchedBatch) {
+            return { ok: false, status: 400, message: 'Selected batch does not belong to the chosen class or course' };
+        }
+        matchedBatch.students?.forEach((sid: any) => rosterIds.add(String(sid)));
+    } else {
+        if (classDoc) {
+            classDoc.students?.forEach((sid: any) => rosterIds.add(String(sid)));
+            classDoc.batches?.forEach((b: any) => b.students?.forEach((sid: any) => rosterIds.add(String(sid))));
+        }
+        if (courseDoc) {
+            courseDoc.enrolledStudents?.forEach((sid: any) => rosterIds.add(String(sid)));
+            courseDoc.batches?.forEach((b: any) => b.students?.forEach((sid: any) => rosterIds.add(String(sid))));
+        }
+    }
+
+    return { ok: true, rosterIds, classDoc, courseDoc, matchedBatch };
+}
+
+/**
+ * Resolve recipient student IDs for notifications.
+ * IMPORTANT: When `batch` is explicitly provided, NEVER silently widen to all offering students if batch is invalid/empty.
+ */
+export async function resolveTargetStudents(params: {
     classId?: string;
     courseId?: string;
     batch?: string;
-}): Promise<{ studentIds: string[]; className?: string; courseTitle?: string }> {
+}): Promise<{ studentIds: string[]; className?: string; courseTitle?: string; invalidBatch?: boolean }> {
     const ids = new Set<string>();
     let className: string | undefined;
     let courseTitle: string | undefined;
+    const batchRequested = Boolean(params.batch && String(params.batch).trim().length > 0);
+    let batchMatched = false;
 
     if (params.classId) {
         const cls: any = await Class.findById(params.classId).select('name students batches');
         if (cls) {
             className = cls.name;
-            if (params.batch && Array.isArray(cls.batches)) {
-                const matchedBatch = cls.batches.find((b: any) => b.name === params.batch || String(b._id) === String(params.batch));
-                if (matchedBatch?.students) {
-                    matchedBatch.students.forEach((sid: any) => ids.add(String(sid)));
+            if (batchRequested) {
+                const matchedBatch = Array.isArray(cls.batches)
+                    ? cls.batches.find((b: any) => b.name === params.batch || String(b._id) === String(params.batch))
+                    : null;
+                if (matchedBatch) {
+                    batchMatched = true;
+                    matchedBatch.students?.forEach((sid: any) => ids.add(String(sid)));
                 }
-            }
-            if (ids.size === 0) {
+            } else {
                 cls.students?.forEach((sid: any) => ids.add(String(sid)));
                 cls.batches?.forEach((b: any) => b.students?.forEach((sid: any) => ids.add(String(sid))));
             }
@@ -53,13 +144,15 @@ async function resolveTargetStudents(params: {
         if (courseDoc) {
             courseTitle = courseDoc.title;
             if (!params.classId) {
-                if (params.batch && Array.isArray(courseDoc.batches)) {
-                    const matchedBatch = courseDoc.batches.find((b: any) => b.name === params.batch || String(b._id) === String(params.batch));
-                    if (matchedBatch?.students) {
-                        matchedBatch.students.forEach((sid: any) => ids.add(String(sid)));
+                if (batchRequested) {
+                    const matchedBatch = Array.isArray(courseDoc.batches)
+                        ? courseDoc.batches.find((b: any) => b.name === params.batch || String(b._id) === String(params.batch))
+                        : null;
+                    if (matchedBatch) {
+                        batchMatched = true;
+                        matchedBatch.students?.forEach((sid: any) => ids.add(String(sid)));
                     }
-                }
-                if (ids.size === 0) {
+                } else {
                     courseDoc.enrolledStudents?.forEach((sid: any) => ids.add(String(sid)));
                     courseDoc.batches?.forEach((b: any) => b.students?.forEach((sid: any) => ids.add(String(sid))));
                 }
@@ -67,11 +160,12 @@ async function resolveTargetStudents(params: {
         }
     }
 
-    const result: { studentIds: string[]; className?: string; courseTitle?: string } = {
+    const result: { studentIds: string[]; className?: string; courseTitle?: string; invalidBatch?: boolean } = {
         studentIds: Array.from(ids),
     };
     if (className) result.className = className;
     if (courseTitle) result.courseTitle = courseTitle;
+    if (batchRequested && !batchMatched) result.invalidBatch = true;
     return result;
 }
 
@@ -80,34 +174,55 @@ async function resolveTargetStudents(params: {
  */
 export const getDashboardStats = async (req: any, res: Response) => {
     try {
-        const teacherId = req.user.id;
+        const teacherId = String(req.user.id);
 
-        // Get count of classes where this user is the class teacher
-        const classesCount = await Class.countDocuments({ classTeacher: teacherId });
+        const [classes, courses, teacherAssignments] = await Promise.all([
+            Class.find({ classTeacher: teacherId }).select('_id students batches'),
+            Course.find({ teacher: teacherId }).select('_id enrolledStudents batches'),
+            Assignment.find({ teacher: teacherId, isArchived: { $ne: true } }).select('_id'),
+        ]);
 
-        // Get count of students across all classes taught by this teacher
-        const classes = await Class.find({ classTeacher: teacherId });
-        const studentIds = new Set();
-        classes.forEach(cls => cls.students.forEach(id => studentIds.add(id.toString())));
+        const classesCount = classes.length;
+        const coursesCount = courses.length;
+
+        const studentIds = new Set<string>();
+        classes.forEach((cls) => {
+            cls.students?.forEach((id) => studentIds.add(String(id)));
+            cls.batches?.forEach((b) => b.students?.forEach((id) => studentIds.add(String(id))));
+        });
+        courses.forEach((crs) => {
+            crs.enrolledStudents?.forEach((id) => studentIds.add(String(id)));
+            crs.batches?.forEach((b) => b.students?.forEach((id) => studentIds.add(String(id))));
+        });
         const totalStudents = studentIds.size;
 
-        // Get pending grading (Assignments & Exams)
-        const teacherAssignments = await Assignment.find({ teacher: teacherId }).select('_id');
-        const assignmentIds = teacherAssignments.map(a => a._id);
+        const assignmentIds = teacherAssignments.map((a) => a._id);
+        const courseIds = courses.map((c) => c._id);
+        const todayStart = new Date();
+        todayStart.setHours(0, 0, 0, 0);
 
-        const [pendingAssignments, pendingExams] = await Promise.all([
-            Submission.countDocuments({ 
-                assignment: { $in: assignmentIds },
-                status: { $in: ['submitted', 'late'] } 
-            }),
-            Grade.countDocuments({ grade: { $exists: false } }) // Simplified logic
+        const [pendingSubmissions, upcomingExams] = await Promise.all([
+            assignmentIds.length > 0
+                ? Submission.countDocuments({
+                    assignment: { $in: assignmentIds },
+                    status: { $in: ['submitted', 'late'] },
+                })
+                : Promise.resolve(0),
+            courseIds.length > 0
+                ? Exam.countDocuments({
+                    course: { $in: courseIds },
+                    date: { $gte: todayStart },
+                })
+                : Promise.resolve(0),
         ]);
 
         res.status(200).json({
             classesCount,
+            coursesCount,
             totalStudents,
-            pendingGrading: pendingAssignments + pendingExams,
-            avgFeedback: "4.8/5" // Placeholder
+            pendingGrading: pendingSubmissions,
+            upcomingExams,
+            avgFeedback: null,
         });
     } catch (error: any) {
         console.error(chalk.red('Get Dashboard Stats error:'), error);
@@ -121,15 +236,37 @@ export const getDashboardStats = async (req: any, res: Response) => {
 export const saveActivityTime = async (req: any, res: Response) => {
     try {
         const { studentId, targetType, targetId, activityName, duration, durationMs } = req.body;
-        
+
+        if (!['class', 'course'].includes(targetType)) {
+            return res.status(400).json({ message: 'Invalid targetType; must be class or course' });
+        }
+        if (!activityName || !String(activityName).trim()) {
+            return res.status(400).json({ message: 'Activity name is required' });
+        }
+        const parsedMs = Number(durationMs);
+        if (!Number.isFinite(parsedMs) || parsedMs <= 0 || parsedMs > MAX_ACTIVITY_DURATION_MS) {
+            return res.status(400).json({ message: 'Duration must be between 1ms and 24 hours' });
+        }
+
+        const auth = await authorizeTeacherTarget(
+            req,
+            targetType === 'class' ? { classId: targetId } : { courseId: targetId }
+        );
+        if (!auth.ok) {
+            return res.status(auth.status).json({ message: auth.message });
+        }
+        if (!studentId || !auth.rosterIds.has(String(studentId))) {
+            return res.status(403).json({ message: 'Selected student does not belong to this class or course' });
+        }
+
         const activityTime = await ActivityTime.create({
             student: studentId,
             teacher: req.user.id,
             targetType,
             targetId,
-            activityName,
-            duration,
-            durationMs
+            activityName: String(activityName).trim(),
+            duration: String(duration || `${Math.round(parsedMs / 1000)}s`),
+            durationMs: parsedMs,
         });
 
         await activityTime.populate('student', 'name');
@@ -333,44 +470,58 @@ export const getTeacherClasses = async (req: any, res: Response) => {
 export const getStudentSummary = async (req: any, res: Response) => {
     try {
         const { studentId } = req.params;
-        const teacherId = req.user.id;
+        const teacherId = String(req.user.id);
 
-        // Verify teacher has access to this student
+        if (!mongoose.Types.ObjectId.isValid(String(studentId))) {
+            return res.status(400).json({ message: 'Invalid student ID' });
+        }
+
+        // Verify teacher has access to this student across ALL canonical rosters (class, class batches, course, course batches)
         const [teacherClasses, teacherCourses] = await Promise.all([
-            Class.find({ classTeacher: teacherId }),
-            Course.find({ teacher: teacherId })
+            Class.find({ classTeacher: teacherId }).select('_id students batches'),
+            Course.find({ teacher: teacherId }).select('_id enrolledStudents batches'),
         ]);
 
-        const allowedStudentIds = new Set();
-        teacherClasses.forEach(cls => cls.students.forEach(id => allowedStudentIds.add(id.toString())));
-        teacherCourses.forEach(crs => crs.batches.forEach(b => b.students.forEach(id => allowedStudentIds.add(id.toString()))));
+        const allowedStudentIds = new Set<string>();
+        teacherClasses.forEach((cls) => {
+            cls.students?.forEach((id) => allowedStudentIds.add(String(id)));
+            cls.batches?.forEach((b) => b.students?.forEach((id) => allowedStudentIds.add(String(id))));
+        });
+        teacherCourses.forEach((crs) => {
+            crs.enrolledStudents?.forEach((id) => allowedStudentIds.add(String(id)));
+            crs.batches?.forEach((b) => b.students?.forEach((id) => allowedStudentIds.add(String(id))));
+        });
 
-        if (!allowedStudentIds.has(studentId) && req.user.role !== 'admin') {
+        if (!allowedStudentIds.has(String(studentId)) && req.user.role !== 'admin') {
             return res.status(403).json({ message: 'Not authorized to view this student' });
         }
 
-        // Aggregate student data
-        const [student, attendance, results, assignments, submissions] = await Promise.all([
+        const [student, attendance, results, submissions] = await Promise.all([
             User.findById(studentId).select('name email phoneNumber currentClass profilePicture'),
-            Attendance.find({ student: studentId }),
-            Grade.find({ student: studentId }).populate({
-                path: 'exam',
-                populate: { path: 'course', select: 'title' }
-            }),
-            Assignment.find({ student: studentId }), 
-            Submission.find({ student: studentId }).populate('assignment', 'title')
+            Attendance.find({ student: studentId }).sort({ date: -1 }).limit(200),
+            Grade.find({ student: studentId })
+                .populate({ path: 'exam', populate: { path: 'course', select: 'title' } })
+                .sort({ createdAt: -1 })
+                .limit(20),
+            Submission.find({ student: studentId })
+                .populate('assignment', 'title maxPoints dueDate')
+                .sort({ submittedAt: -1 })
+                .limit(20),
         ]);
 
-        // Calculate attendance percentage
-        const present = attendance.filter(r => r.status === 'present').length;
-        const attendancePercentage = attendance.length ? ((present / attendance.length) * 100).toFixed(0) + '%' : '0%';
+        if (!student) {
+            return res.status(404).json({ message: 'Student not found' });
+        }
+
+        const present = attendance.filter((r) => r.status === 'present').length;
+        const attendancePercentage = attendance.length ? `${((present / attendance.length) * 100).toFixed(0)}%` : 'N/A';
 
         res.status(200).json({
             student,
             attendancePercentage,
             attendanceRecords: attendance.length,
-            recentGrades: results.slice(-5),
-            submissions: submissions.slice(-5)
+            recentGrades: results.slice(0, 5),
+            submissions: submissions.slice(0, 5),
         });
     } catch (error) {
         console.error(error);
@@ -406,41 +557,46 @@ export const uploadMaterialAsset = async (req: any, res: Response) => {
 export const getAttendanceStats = async (req: any, res: Response) => {
     try {
         const { classId, courseId, batchId } = req.query;
-        let query: any = {};
-        let studentIds: string[] = [];
-
-        if (classId) {
-            query.class = classId;
-            const cls = await Class.findById(classId);
-            studentIds = cls?.students.map(s => s.toString()) || [];
-        } else if (courseId && batchId) {
-            query.course = courseId;
-            query.batch = batchId;
-            const course = await Course.findById(courseId);
-            const batch = course?.batches.find((b: any) => b._id.toString() === batchId);
-            studentIds = batch?.students.map((s: any) => s.toString()) || [];
+        const auth = await authorizeTeacherTarget(req, {
+            classId: classId ? String(classId) : undefined,
+            courseId: courseId ? String(courseId) : undefined,
+            batch: batchId ? String(batchId) : undefined,
+        } as any);
+        if (!auth.ok) {
+            return res.status(auth.status).json({ message: auth.message });
         }
 
-        const allRecords = await Attendance.find(query);
-        
-        const studentStats = studentIds.map(sid => {
-            const studentRecords = allRecords.filter(r => r.student.toString() === sid);
-            const present = studentRecords.filter(r => r.status === 'present').length;
-            const percentage = studentRecords.length ? (present / studentRecords.length) * 100 : 100;
-            return { sid, percentage };
+        const query: Record<string, unknown> = {};
+        if (classId) query.class = classId;
+        if (courseId) query.course = courseId;
+        if (batchId) query.batch = batchId;
+
+        const studentIds = Array.from(auth.rosterIds);
+        const allRecords = studentIds.length > 0 ? await Attendance.find(query) : [];
+
+        const studentStats = studentIds.map((sid) => {
+            const studentRecords = allRecords.filter((r) => String(r.student) === sid);
+            if (studentRecords.length === 0) {
+                return { sid, percentage: null as number | null, hasRecords: false, totalSessions: 0 };
+            }
+            const present = studentRecords.filter((r) => r.status === 'present').length;
+            const percentage = Math.round((present / studentRecords.length) * 100);
+            return { sid, percentage, hasRecords: true, totalSessions: studentRecords.length };
         });
 
-        const avgAttendance = studentStats.length 
-            ? (studentStats.reduce((acc, s) => acc + s.percentage, 0) / studentStats.length).toFixed(0) + '%'
-            : '100%';
-        
-        const atRiskCount = studentStats.filter(s => s.percentage < 75).length;
+        const withRecords = studentStats.filter((s) => s.hasRecords && s.percentage !== null);
+        const avgAttendance = withRecords.length > 0
+            ? `${Math.round(withRecords.reduce((acc, s) => acc + (s.percentage || 0), 0) / withRecords.length)}%`
+            : 'N/A';
+
+        const atRiskCount = withRecords.filter((s) => (s.percentage ?? 100) < 75).length;
 
         res.status(200).json({
             totalStudents: studentIds.length,
             avgAttendance,
             atRiskCount,
-            studentPercentages: studentStats
+            hasRecords: allRecords.length > 0,
+            studentPercentages: studentStats,
         });
     } catch (error) {
         res.status(500).json({ message: 'Internal server error' });
@@ -450,37 +606,39 @@ export const getAttendanceStats = async (req: any, res: Response) => {
 export const getAttendanceData = async (req: any, res: Response) => {
     try {
         const { classId, courseId, batchId, date } = req.query;
-        if (!classId && !courseId) return res.status(400).json({ message: 'Class or Course ID is required' });
-
-        let students: any[] = [];
-        const queryDate = date ? new Date(date as string) : new Date();
-        queryDate.setHours(0, 0, 0, 0);
-
-        if (classId) {
-            const selectedClass = await Class.findById(classId).populate('students', 'name email');
-            if (!selectedClass) return res.status(404).json({ message: 'Class not found' });
-            students = selectedClass.students;
-        } else if (courseId && batchId) {
-            const selectedCourse = await Course.findById(courseId);
-            if (!selectedCourse) return res.status(404).json({ message: 'Course not found' });
-            
-            const batch = selectedCourse.batches.find(b => String(b._id) === String(batchId));
-            if (!batch) return res.status(404).json({ message: 'Batch not found' });
-
-            students = await User.find({ _id: { $in: batch.students } }).select('name email');
+        const auth = await authorizeTeacherTarget(req, {
+            classId: classId ? String(classId) : undefined,
+            courseId: courseId ? String(courseId) : undefined,
+            batch: batchId ? String(batchId) : undefined,
+        } as any);
+        if (!auth.ok) {
+            return res.status(auth.status).json({ message: auth.message });
         }
 
-        const records = await Attendance.find({
+        const queryDate = date ? new Date(String(date)) : new Date();
+        if (Number.isNaN(queryDate.getTime())) {
+            return res.status(400).json({ message: 'Invalid attendance date' });
+        }
+        queryDate.setHours(0, 0, 0, 0);
+
+        const rosterIds = Array.from(auth.rosterIds);
+        const students = rosterIds.length > 0
+            ? await User.find({ _id: { $in: rosterIds } }).select('name email')
+            : [];
+
+        const recordFilter: Record<string, unknown> = {
             ...(classId ? { class: classId } : { course: courseId }),
+            ...(batchId ? { batch: batchId } : {}),
             date: {
                 $gte: queryDate,
-                $lt: new Date(queryDate.getTime() + 24 * 60 * 60 * 1000)
-            }
-        });
+                $lt: new Date(queryDate.getTime() + 24 * 60 * 60 * 1000),
+            },
+        };
+        const records = await Attendance.find(recordFilter);
 
         res.status(200).json({
             students,
-            records
+            records,
         });
     } catch (error: any) {
         res.status(500).json({ message: 'Internal server error' });
@@ -489,22 +647,54 @@ export const getAttendanceData = async (req: any, res: Response) => {
 
 export const markAttendance = async (req: any, res: Response) => {
     try {
-        const { classId, courseId, attendanceData, date } = req.body; 
+        const { classId, courseId, batchId, attendanceData, date } = req.body;
         const recordedBy = req.user.id;
 
+        const auth = await authorizeTeacherTarget(req, {
+            classId: classId ? String(classId) : undefined,
+            courseId: courseId ? String(courseId) : undefined,
+            batch: batchId ? String(batchId) : undefined,
+        } as any);
+        if (!auth.ok) {
+            return res.status(auth.status).json({ message: auth.message });
+        }
+
+        if (!Array.isArray(attendanceData) || attendanceData.length === 0) {
+            return res.status(400).json({ message: 'attendanceData must be a non-empty array' });
+        }
+
         const dateObj = date ? new Date(date) : new Date();
+        if (Number.isNaN(dateObj.getTime())) {
+            return res.status(400).json({ message: 'Invalid attendance date' });
+        }
         dateObj.setHours(0, 0, 0, 0);
+
+        for (const item of attendanceData) {
+            if (!item?.studentId || !auth.rosterIds.has(String(item.studentId))) {
+                return res.status(403).json({ message: `Student ${item?.studentId || ''} is not enrolled in this target` });
+            }
+            if (!VALID_ATTENDANCE_STATUSES.has(String(item.status))) {
+                return res.status(400).json({ message: `Invalid attendance status: ${item.status}` });
+            }
+        }
 
         const operations = attendanceData.map((item: any) => ({
             updateOne: {
-                filter: { 
-                    student: item.studentId, 
-                    ...(classId ? { class: classId } : { course: courseId }), 
-                    date: dateObj 
+                filter: {
+                    student: item.studentId,
+                    ...(classId ? { class: classId } : { course: courseId }),
+                    ...(batchId ? { batch: batchId } : {}),
+                    date: dateObj,
                 },
-                update: { status: item.status, recordedBy },
-                upsert: true
-            }
+                update: {
+                    $set: {
+                        status: item.status,
+                        recordedBy,
+                        ...(batchId ? { batch: batchId } : {}),
+                    },
+                },
+                upsert: true,
+            },
         }));
 
         await Attendance.bulkWrite(operations);
@@ -604,32 +794,46 @@ export const markAttendance = async (req: any, res: Response) => {
 export const createAssignment = async (req: any, res: Response) => {
     try {
         const { title, description, course, class: classId, batch, dueDate, maxPoints } = req.body;
-        
+
+        const auth = await authorizeTeacherTarget(req, {
+            classId: classId ? String(classId) : undefined,
+            courseId: course ? String(course) : undefined,
+            batch: batch ? String(batch) : undefined,
+        } as any);
+        if (!auth.ok) {
+            return res.status(auth.status).json({ message: auth.message });
+        }
+
+        const parsedPoints = Number(maxPoints ?? 100);
+        if (!Number.isFinite(parsedPoints) || parsedPoints <= 0) {
+            return res.status(400).json({ message: 'maxPoints must be a positive number' });
+        }
+
         const assignment = await Assignment.create({
-            title,
-            description,
+            title: String(title || '').trim(),
+            description: String(description || '').trim(),
             course,
             class: classId || undefined,
             batch: batch || undefined,
             teacher: req.user.id,
             dueDate,
-            maxPoints
+            maxPoints: parsedPoints,
         });
 
-        // Vercel-safe targeted notification to class/batch/course students (persisted + personal socket + BCC email)
+        // Vercel-safe targeted notification to class/batch/course students (never widens on empty batch)
         try {
-            const target = await resolveTargetStudents({ classId, courseId: course, batch });
-            if (target.studentIds.length > 0) {
+            const targetIds = Array.from(auth.rosterIds);
+            if (targetIds.length > 0) {
                 const baseUrl = getRequestBaseUrl(req);
                 await NotificationService.sendToMany({
-                    recipientIds: target.studentIds,
+                    recipientIds: targetIds,
                     type: 'ACADEMIC',
                     title: `New Assignment: ${assignment.title}`,
                     content: `A new assignment "${assignment.title}" has been posted.`,
                     data: {
                         title: assignment.title,
-                        course: target.courseTitle,
-                        className: target.className,
+                        course: auth.courseDoc?.title,
+                        className: auth.classDoc?.name,
                         batch: batch || undefined,
                         dueDate: assignment.dueDate,
                         maxPoints: assignment.maxPoints,
@@ -663,15 +867,34 @@ export const updateAssignment = async (req: any, res: Response) => {
             return res.status(403).json({ message: 'Unauthorized' });
         }
 
+        const targetCourse = course || assignment.course;
+        const targetClass = classId !== undefined ? classId : assignment.class;
+        const targetBatch = batch !== undefined ? batch : assignment.batch;
+        const auth = await authorizeTeacherTarget(req, {
+            classId: targetClass ? String(targetClass) : undefined,
+            courseId: targetCourse ? String(targetCourse) : undefined,
+            batch: targetBatch ? String(targetBatch) : undefined,
+        } as any);
+        if (!auth.ok) {
+            return res.status(auth.status).json({ message: auth.message });
+        }
+
+        if (maxPoints !== undefined) {
+            const parsedPoints = Number(maxPoints);
+            if (!Number.isFinite(parsedPoints) || parsedPoints <= 0) {
+                return res.status(400).json({ message: 'maxPoints must be a positive number' });
+            }
+        }
+
         const updated = await Assignment.findByIdAndUpdate(id, {
             title,
             description,
-            course,
+            course: targetCourse,
             class: classId || undefined,
             batch: batch || undefined,
             dueDate,
-            maxPoints
-        }, { new: true });
+            maxPoints,
+        }, { new: true, runValidators: true });
 
         res.status(200).json({ message: 'Assignment updated successfully', assignment: updated });
     } catch (error) {
@@ -689,10 +912,20 @@ export const deleteAssignment = async (req: any, res: Response) => {
             return res.status(403).json({ message: 'Unauthorized' });
         }
 
-        await Assignment.findByIdAndDelete(id);
-        await Submission.deleteMany({ assignment: id });
+        // Preserve student work and grade history: archive instead of deleting when submissions exist
+        const submissionCount = await Submission.countDocuments({ assignment: id });
+        if (submissionCount > 0) {
+            assignment.isArchived = true;
+            await assignment.save();
+            return res.status(200).json({
+                message: `Assignment archived to preserve ${submissionCount} student submission(s) and grade history`,
+                archived: true,
+                assignment,
+            });
+        }
 
-        res.status(200).json({ message: 'Assignment deleted successfully' });
+        await Assignment.findByIdAndDelete(id);
+        res.status(200).json({ message: 'Assignment deleted successfully', archived: false });
     } catch (error) {
         res.status(500).json({ message: 'Internal server error' });
     }
@@ -700,9 +933,16 @@ export const deleteAssignment = async (req: any, res: Response) => {
 
 export const getAssignments = async (req: any, res: Response) => {
     try {
-        const assignments = await Assignment.find({ teacher: req.user.id })
+        const includeArchived = req.query?.includeArchived === 'true';
+        const limit = parseLimit(req.query?.limit, 100, 250);
+        const query: Record<string, unknown> = { teacher: req.user.id };
+        if (!includeArchived) query.isArchived = { $ne: true };
+
+        const assignments = await Assignment.find(query)
             .populate('course', 'title batches')
-            .populate('class', 'name');
+            .populate('class', 'name')
+            .sort({ createdAt: -1 })
+            .limit(limit);
         res.status(200).json({ assignments });
     } catch (error: any) {
         res.status(500).json({ message: 'Internal server error' });
@@ -719,7 +959,11 @@ export const getSubmissionsForAssignment = async (req: any, res: Response) => {
             return res.status(403).json({ message: 'Unauthorized' });
         }
 
-        const submissions = await Submission.find({ assignment: id }).populate('student', 'name email');
+        const limit = parseLimit(req.query?.limit, 200, 500);
+        const submissions = await Submission.find({ assignment: id })
+            .populate('student', 'name email')
+            .sort({ submittedAt: -1 })
+            .limit(limit);
         res.status(200).json({ submissions });
     } catch (error) {
         res.status(500).json({ message: 'Internal server error' });
@@ -731,22 +975,47 @@ export const gradeSubmission = async (req: any, res: Response) => {
         const { submissionId } = req.params;
         const { grade, feedback } = req.body;
 
+        if (!mongoose.Types.ObjectId.isValid(String(submissionId))) {
+            return res.status(400).json({ message: 'Invalid submission ID' });
+        }
+
+        const existingSubmission = await Submission.findById(submissionId);
+        if (!existingSubmission) return res.status(404).json({ message: 'Submission not found' });
+
+        // Authorize assignment ownership BEFORE grading
+        const assignmentDoc: any = await Assignment.findById(existingSubmission.assignment).populate('course', 'title');
+        if (!assignmentDoc) return res.status(404).json({ message: 'Parent assignment not found' });
+        if (String(assignmentDoc.teacher) !== String(req.user.id) && req.user.role !== 'admin') {
+            return res.status(403).json({ message: 'Unauthorized: You do not own this assignment' });
+        }
+
+        // Validate numeric grade against assignment.maxPoints
+        const numericGrade = Number(grade);
+        const maxPoints = Number(assignmentDoc.maxPoints || 100);
+        if (!Number.isFinite(numericGrade) || numericGrade < 0 || numericGrade > maxPoints) {
+            return res.status(400).json({
+                message: `Grade must be a valid number between 0 and ${maxPoints}`,
+            });
+        }
+
         const submission = await Submission.findByIdAndUpdate(
             submissionId,
-            { grade, feedback, status: 'graded', gradedBy: req.user.id },
-            { new: true }
+            {
+                grade: numericGrade,
+                feedback: typeof feedback === 'string' ? feedback.trim() : undefined,
+                status: 'graded',
+                gradedBy: req.user.id,
+            },
+            { new: true, runValidators: true }
         );
 
         if (!submission) return res.status(404).json({ message: 'Submission not found' });
 
         // Notify student & linked parent with full grade details
         try {
-            const [assignmentDoc, studentDoc] = await Promise.all([
-                Assignment.findById(submission.assignment).populate('course', 'title'),
-                User.findById(submission.student).select('name parent'),
-            ]);
-            const assignmentTitle = assignmentDoc?.title || 'Assignment';
-            const courseTitle = (assignmentDoc?.course as any)?.title;
+            const studentDoc = await User.findById(submission.student).select('name parent');
+            const assignmentTitle = assignmentDoc.title || 'Assignment';
+            const courseTitle = (assignmentDoc.course as any)?.title;
             const baseUrl = getRequestBaseUrl(req);
 
             const tasks: Promise<unknown>[] = [
@@ -811,33 +1080,54 @@ export const gradeSubmission = async (req: any, res: Response) => {
  */
 export const uploadMaterial = async (req: any, res: Response) => {
     try {
-        if (!req.body.course && !req.body.class) {
+        const { title, description, type, course, class: classId, batch, fileUrl, link } = req.body;
+        if (!course && !classId) {
             return res.status(400).json({ message: 'Material must be assigned to either a course or a class.' });
         }
 
-        const material = await Material.create({
-            ...req.body,
-            teacher: req.user.id
-        });
+        const auth = await authorizeTeacherTarget(req, {
+            classId: classId ? String(classId) : undefined,
+            courseId: course ? String(course) : undefined,
+            batch: batch ? String(batch) : undefined,
+        } as any);
+        if (!auth.ok) {
+            return res.status(auth.status).json({ message: auth.message });
+        }
 
-        // Vercel-safe BCC notification to targeted class/course students
+        if (fileUrl && !isSafeAssetUrl(String(fileUrl))) {
+            return res.status(400).json({ message: 'Invalid or unsafe fileUrl' });
+        }
+        if (link && !isSafeAssetUrl(String(link))) {
+            return res.status(400).json({ message: 'Invalid or unsafe external link URL' });
+        }
+
+        const materialPayload: Record<string, unknown> = {
+            title: String(title || '').trim(),
+            type: ['pdf', 'doc', 'video', 'link', 'other'].includes(type) ? type : 'other',
+            teacher: req.user.id,
+        };
+        if (typeof description === 'string') materialPayload.description = description.trim();
+        if (course) materialPayload.course = course;
+        if (classId) materialPayload.class = classId;
+        if (fileUrl) materialPayload.fileUrl = String(fileUrl).trim();
+        if (link) materialPayload.link = String(link).trim();
+
+        const material: any = await Material.create(materialPayload);
+
+        // Vercel-safe BCC notification to authorized target students
         try {
-            const target = await resolveTargetStudents({
-                classId: req.body.class,
-                courseId: req.body.course,
-                batch: req.body.batch,
-            });
-            if (target.studentIds.length > 0) {
+            const targetIds = Array.from(auth.rosterIds);
+            if (targetIds.length > 0) {
                 const baseUrl = getRequestBaseUrl(req);
                 await NotificationService.sendToMany({
-                    recipientIds: target.studentIds,
+                    recipientIds: targetIds,
                     type: 'ACADEMIC',
                     title: `New Study Material: ${material.title}`,
                     content: `New study material "${material.title}" has been uploaded.`,
                     data: {
                         title: material.title,
-                        course: target.courseTitle,
-                        className: target.className,
+                        course: auth.courseDoc?.title,
+                        className: auth.classDoc?.name,
                         description: material.description,
                         baseUrl,
                     },
@@ -858,7 +1148,12 @@ export const uploadMaterial = async (req: any, res: Response) => {
 
 export const getMaterials = async (req: any, res: Response) => {
     try {
-        const materials = await Material.find({ teacher: req.user.id }).populate('course', 'title');
+        const limit = parseLimit(req.query?.limit, 100, 250);
+        const materials = await Material.find({ teacher: req.user.id })
+            .populate('course', 'title')
+            .populate('class', 'name')
+            .sort({ createdAt: -1 })
+            .limit(limit);
         res.status(200).json({ materials });
     } catch (error) {
         res.status(500).json({ message: 'Internal server error' });
@@ -874,7 +1169,33 @@ export const updateMaterial = async (req: any, res: Response) => {
             return res.status(403).json({ message: 'Unauthorized' });
         }
 
-        const updated = await Material.findByIdAndUpdate(id, { ...req.body }, { new: true });
+        const { title, description, type, course, class: classId, fileUrl, link } = req.body;
+        if (course || classId) {
+            const auth = await authorizeTeacherTarget(req, {
+                classId: classId ? String(classId) : undefined,
+                courseId: course ? String(course) : undefined,
+            } as any);
+            if (!auth.ok) {
+                return res.status(auth.status).json({ message: auth.message });
+            }
+        }
+        if (fileUrl && !isSafeAssetUrl(String(fileUrl))) {
+            return res.status(400).json({ message: 'Invalid or unsafe fileUrl' });
+        }
+        if (link && !isSafeAssetUrl(String(link))) {
+            return res.status(400).json({ message: 'Invalid or unsafe external link URL' });
+        }
+
+        const allowedUpdates: Record<string, unknown> = {};
+        if (title !== undefined) allowedUpdates.title = String(title).trim();
+        if (description !== undefined) allowedUpdates.description = String(description).trim();
+        if (type !== undefined && ['pdf', 'doc', 'video', 'link', 'other'].includes(type)) allowedUpdates.type = type;
+        if (course !== undefined) allowedUpdates.course = course || undefined;
+        if (classId !== undefined) allowedUpdates.class = classId || undefined;
+        if (fileUrl !== undefined) allowedUpdates.fileUrl = fileUrl ? String(fileUrl).trim() : undefined;
+        if (link !== undefined) allowedUpdates.link = link ? String(link).trim() : undefined;
+
+        const updated = await Material.findByIdAndUpdate(id, { $set: allowedUpdates }, { new: true, runValidators: true });
         res.status(200).json({ message: 'Material updated successfully', material: updated });
     } catch (error) {
         res.status(500).json({ message: 'Internal server error' });
@@ -910,29 +1231,51 @@ export const deleteMaterial = async (req: any, res: Response) => {
  */
 export const createQuiz = async (req: any, res: Response) => {
     try {
-        const quiz = await Quiz.create({
-            ...req.body,
-            teacher: req.user.id
-        });
+        const { title, description, course, class: classId, batch, duration, startTime, questions, isActive } = req.body;
+        const auth = await authorizeTeacherTarget(req, {
+            classId: classId ? String(classId) : undefined,
+            courseId: course ? String(course) : undefined,
+            batch: batch ? String(batch) : undefined,
+        } as any);
+        if (!auth.ok) {
+            return res.status(auth.status).json({ message: auth.message });
+        }
 
-        // Vercel-safe BCC notification to targeted course/class students
+        const parsedDuration = Number(duration);
+        if (!Number.isFinite(parsedDuration) || parsedDuration <= 0) {
+            return res.status(400).json({ message: 'Quiz duration must be a positive number of minutes' });
+        }
+        if (!Array.isArray(questions) || questions.length === 0) {
+            return res.status(400).json({ message: 'Quiz must contain at least one question' });
+        }
+
+        const quizPayload: Record<string, unknown> = {
+            title: String(title || '').trim(),
+            course,
+            duration: parsedDuration,
+            questions,
+            isActive: isActive !== false,
+            teacher: req.user.id,
+        };
+        if (typeof description === 'string') quizPayload.description = description.trim();
+        if (startTime !== undefined && startTime !== null && startTime !== '') quizPayload.startTime = startTime;
+
+        const quiz: any = await Quiz.create(quizPayload);
+
+        // Vercel-safe BCC notification to authorized target students
         try {
-            const target = await resolveTargetStudents({
-                classId: req.body.class,
-                courseId: req.body.course,
-                batch: req.body.batch,
-            });
-            if (target.studentIds.length > 0) {
+            const targetIds = Array.from(auth.rosterIds);
+            if (targetIds.length > 0) {
                 const baseUrl = getRequestBaseUrl(req);
                 await NotificationService.sendToMany({
-                    recipientIds: target.studentIds,
+                    recipientIds: targetIds,
                     type: 'ACADEMIC',
                     title: `New Quiz Available: ${quiz.title}`,
                     content: `A new quiz "${quiz.title}" has been posted and is ready for you to attempt.`,
                     data: {
                         title: quiz.title,
-                        course: target.courseTitle,
-                        className: target.className,
+                        course: auth.courseDoc?.title,
+                        className: auth.classDoc?.name,
                         baseUrl,
                     },
                     priority: 'medium',
@@ -960,20 +1303,112 @@ export const getQuizzes = async (req: any, res: Response) => {
 };
 
 /**
+ * Resolve the exact eligible student cohort for an exam.
+ * - If BOTH class and course are populated with students, enforce cohort intersection (class ∩ course)
+ *   so an unrelated class cannot be attached to a course or expose non-course students.
+ * - If class is set and course has no direct student roster (class-level subject template), use class members.
+ * - If only course is set, use course members (including course batches).
+ */
+export function resolveExamCohortIds(exam: { class?: any; course?: any }): {
+    eligibleIds: Set<string>;
+    cohortMismatch: boolean;
+} {
+    const classIds = new Set<string>();
+    const courseIds = new Set<string>();
+
+    if (exam.class) {
+        exam.class.students?.forEach((s: any) => classIds.add(String(s)));
+        exam.class.batches?.forEach((b: any) => b.students?.forEach((s: any) => classIds.add(String(s))));
+    }
+    if (exam.course) {
+        exam.course.enrolledStudents?.forEach((s: any) => courseIds.add(String(s)));
+        exam.course.batches?.forEach((b: any) => b.students?.forEach((s: any) => courseIds.add(String(s))));
+    }
+
+    if (exam.class && exam.course) {
+        if (courseIds.size > 0 && classIds.size > 0) {
+            const intersection = new Set<string>();
+            classIds.forEach((id) => {
+                if (courseIds.has(id)) intersection.add(id);
+            });
+            return { eligibleIds: intersection, cohortMismatch: intersection.size === 0 };
+        }
+        return { eligibleIds: classIds, cohortMismatch: false };
+    }
+
+    if (exam.class) return { eligibleIds: classIds, cohortMismatch: false };
+    return { eligibleIds: courseIds, cohortMismatch: false };
+}
+
+/**
  * Result & Exam Management
  */
 export const createExam = async (req: any, res: Response) => {
     try {
-        const course = await Course.findOne({ _id: req.body.course, teacher: req.user.id });
-        if (!course) return res.status(403).json({ message: 'Not authorized for this course' });
+        const { title, course: courseId, class: classId, date, maxMarks, passingMarks } = req.body || {};
 
-        const exam = await Exam.create(req.body);
+        if (!title || typeof title !== 'string' || !title.trim()) {
+            return res.status(400).json({ message: 'Exam title is required' });
+        }
+        if (!courseId) {
+            return res.status(400).json({ message: 'Course is required' });
+        }
+
+        const auth = await authorizeTeacherTarget(req, {
+            courseId: String(courseId),
+            ...(classId ? { classId: String(classId) } : {}),
+        });
+        if (!auth.ok) {
+            return res.status(auth.status).json({ message: auth.message });
+        }
+
+        // Enforce class/course cohort relationship consistency when both are specified
+        if (classId && auth.classDoc && auth.courseDoc) {
+            const { cohortMismatch } = resolveExamCohortIds({
+                class: auth.classDoc,
+                course: auth.courseDoc,
+            });
+            if (cohortMismatch) {
+                return res.status(400).json({
+                    message: 'Selected class has no students enrolled in the chosen course',
+                });
+            }
+        }
+
+        const parsedDate = date ? new Date(date) : null;
+        if (!parsedDate || Number.isNaN(parsedDate.getTime())) {
+            return res.status(400).json({ message: 'A valid exam date is required' });
+        }
+
+        const parsedMaxMarks = Number(maxMarks);
+        if (!Number.isFinite(parsedMaxMarks) || parsedMaxMarks <= 0) {
+            return res.status(400).json({ message: 'maxMarks must be a positive number' });
+        }
+
+        const parsedPassingMarks = passingMarks !== undefined && passingMarks !== null && passingMarks !== ''
+            ? Number(passingMarks)
+            : Math.ceil(parsedMaxMarks * 0.4);
+        if (!Number.isFinite(parsedPassingMarks) || parsedPassingMarks < 0 || parsedPassingMarks > parsedMaxMarks) {
+            return res.status(400).json({ message: `passingMarks must be between 0 and ${parsedMaxMarks}` });
+        }
+
+        const examPayload: Record<string, unknown> = {
+            title: title.trim(),
+            course: courseId,
+            date: parsedDate,
+            maxMarks: parsedMaxMarks,
+            passingMarks: parsedPassingMarks,
+        };
+        if (classId) examPayload.class = classId;
+
+        const exam: any = await Exam.create(examPayload);
+        const course = auth.courseDoc;
 
         // Vercel-safe BCC notification for Exam Schedule to Students AND Linked Parents
         try {
             const target = await resolveTargetStudents({
-                classId: req.body.class,
-                courseId: req.body.course,
+                ...(classId ? { classId: String(classId) } : {}),
+                courseId: String(courseId),
             });
             if (target.studentIds.length > 0) {
                 const baseUrl = getRequestBaseUrl(req);
@@ -985,13 +1420,13 @@ export const createExam = async (req: any, res: Response) => {
                         recipientIds: target.studentIds,
                         type: 'ACADEMIC',
                         title: `Exam Scheduled: ${exam.title}`,
-                        content: `An exam "${exam.title}" for ${course.title} has been scheduled on ${new Date(exam.date).toLocaleDateString()}.`,
+                        content: `An exam "${exam.title}" for ${course?.title || 'Course'} has been scheduled on ${new Date(exam.date).toLocaleDateString()}.`,
                         data: {
                             title: exam.title,
-                            course: course.title,
+                            course: course?.title,
                             className: target.className,
                             examDate: exam.date,
-                            maxPoints: (exam as any).totalMarks,
+                            maxPoints: exam.maxMarks,
                             baseUrl,
                         },
                         priority: 'urgent',
@@ -1003,13 +1438,13 @@ export const createExam = async (req: any, res: Response) => {
                             recipientIds: parentIds,
                             type: 'ACADEMIC',
                             title: `Child Exam Scheduled: ${exam.title}`,
-                            content: `An upcoming exam "${exam.title}" (${course.title}) has been scheduled for ${new Date(exam.date).toLocaleDateString()}.`,
+                            content: `An upcoming exam "${exam.title}" (${course?.title || 'Course'}) has been scheduled for ${new Date(exam.date).toLocaleDateString()}.`,
                             data: {
                                 title: exam.title,
-                                course: course.title,
+                                course: course?.title,
                                 className: target.className,
                                 examDate: exam.date,
-                                maxPoints: (exam as any).totalMarks,
+                                maxPoints: exam.maxMarks,
                                 baseUrl,
                             },
                             priority: 'high',
@@ -1032,17 +1467,40 @@ export const createExam = async (req: any, res: Response) => {
 export const recordGrade = async (req: any, res: Response) => {
     try {
         const { examId, studentId, obtainedMarks, remarks } = req.body;
-        
-        const exam: any = await Exam.findById(examId).populate('course');
-        if (!exam || String(exam.course.teacher) !== req.user.id) {
+
+        if (!mongoose.Types.ObjectId.isValid(String(examId)) || !mongoose.Types.ObjectId.isValid(String(studentId))) {
+            return res.status(400).json({ message: 'Valid examId and studentId are required' });
+        }
+
+        const exam: any = await Exam.findById(examId).populate('course').populate('class');
+        if (!exam) return res.status(404).json({ message: 'Exam not found' });
+
+        const ownsCourse = String(exam.course?.teacher) === String(req.user.id);
+        const ownsClass = !exam.class || String(exam.class?.classTeacher) === String(req.user.id);
+        if (req.user.role !== 'admin' && (!ownsCourse || !ownsClass)) {
             return res.status(403).json({ message: 'Unauthorized grading attempt' });
+        }
+
+        // Validate numeric mark bounds against exam.maxMarks
+        const maxMarks = Number(exam.maxMarks);
+        const numericMarks = Number(obtainedMarks);
+        if (!Number.isFinite(numericMarks) || numericMarks < 0 || (Number.isFinite(maxMarks) && maxMarks > 0 && numericMarks > maxMarks)) {
+            return res.status(400).json({
+                message: `Obtained marks must be a valid number between 0 and ${maxMarks || 100}`,
+            });
+        }
+
+        // Verify student belongs to the exact exam cohort (enforces class ∩ course consistency & fails closed)
+        const { eligibleIds } = resolveExamCohortIds(exam);
+        if (!eligibleIds.has(String(studentId))) {
+            return res.status(403).json({ message: 'Selected student is not enrolled in this exam cohort' });
         }
 
         const grade = await Grade.findOneAndUpdate(
             { exam: examId, student: studentId },
             { 
-                obtainedMarks, 
-                feedback: remarks, 
+                obtainedMarks: numericMarks, 
+                feedback: typeof remarks === 'string' ? remarks.trim() : undefined, 
                 gradedBy: req.user.id 
             },
             { new: true, upsert: true, runValidators: true }
@@ -1051,8 +1509,8 @@ export const recordGrade = async (req: any, res: Response) => {
         // Notify student AND linked parent with full exam grade details
         try {
             const studentDoc = await User.findById(studentId).select('name parent');
-            const totalMarks = exam.totalMarks;
-            const percentage = totalMarks ? Math.round((Number(obtainedMarks) / Number(totalMarks)) * 100) : undefined;
+            const totalMarks = exam.maxMarks;
+            const percentage = totalMarks ? Math.round((numericMarks / Number(totalMarks)) * 100) : undefined;
             const baseUrl = getRequestBaseUrl(req);
 
             const tasks: Promise<unknown>[] = [
@@ -1135,21 +1593,24 @@ export const getExamsAndGrades = async (req: any, res: Response) => {
 export const getExamStudents = async (req: any, res: Response) => {
     try {
         const { id } = req.params;
+        if (!mongoose.Types.ObjectId.isValid(String(id))) {
+            return res.status(400).json({ message: 'Invalid exam ID' });
+        }
+
         const exam: any = await Exam.findById(id).populate('course').populate('class');
         if (!exam) return res.status(404).json({ message: 'Exam not found' });
-        
-        if (String(exam.course.teacher) !== req.user.id && req.user.role !== 'admin') {
+
+        const ownsCourse = String(exam.course?.teacher) === String(req.user.id);
+        const ownsClass = !exam.class || String(exam.class?.classTeacher) === String(req.user.id);
+        if (req.user.role !== 'admin' && (!ownsCourse || !ownsClass)) {
             return res.status(403).json({ message: 'Unauthorized' });
         }
 
-        let students;
-        if (exam.class) {
-            // Get students enrolled in the specific class
-            students = await User.find({ _id: { $in: exam.class.students } }).select('name email');
-        } else {
-            // Get all students enrolled in the course
-            students = await User.find({ _id: { $in: exam.course.enrolledStudents } }).select('name email');
-        }
+        const { eligibleIds: cohortIds } = resolveExamCohortIds(exam);
+
+        const students = cohortIds.size > 0
+            ? await User.find({ _id: { $in: Array.from(cohortIds) } }).select('name email')
+            : [];
         
         const grades = await Grade.find({ exam: id });
 
@@ -1198,9 +1659,15 @@ export const createNotice = async (req: any, res: Response) => {
             return res.status(403).json({ message: "Teachers cannot broadcast to 'all', 'parents', or 'teachers'." });
         }
 
-        // If targeting students, targetClass must be provided
-        if (audience.includes('students') && !targetClass) {
-            return res.status(400).json({ message: "targetClass is required when audience includes 'students'." });
+        // If targeting students, targetClass must be provided AND owned by this teacher
+        if (audience.includes('students')) {
+            if (!targetClass) {
+                return res.status(400).json({ message: "targetClass is required when audience includes 'students'." });
+            }
+            const classAuth = await authorizeTeacherTarget(req, { classId: String(targetClass) });
+            if (!classAuth.ok) {
+                return res.status(classAuth.status).json({ message: classAuth.message });
+            }
         }
 
         const notice = await Notice.create({

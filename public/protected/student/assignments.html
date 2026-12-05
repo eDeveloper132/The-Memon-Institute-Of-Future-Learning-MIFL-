@@ -41,16 +41,16 @@
                     <div id="dropzone" class="border-2 border-dashed border-gray-200 rounded-3xl p-8 text-center hover:border-blue-500 transition cursor-pointer bg-gray-50 group">
                         <i class="fa-solid fa-cloud-arrow-up text-3xl text-gray-300 mb-2 group-hover:text-blue-500 transition"></i>
                         <p class="text-sm text-gray-500 font-medium">Click to select files or drag and drop</p>
-                        <p class="text-[10px] text-gray-400 mt-1 uppercase font-bold">PDF, DOC, ZIP up to 10MB</p>
-                        <input type="file" id="fileInput" multiple class="hidden">
+                        <p class="text-[10px] text-gray-400 mt-1 uppercase font-bold">JPG, PNG, GIF, WEBP, PDF, DOC, DOCX up to 10MB (max 5 files)</p>
+                        <input type="file" id="fileInput" multiple accept=".jpg,.jpeg,.png,.gif,.webp,.pdf,.doc,.docx" class="hidden">
                     </div>
                     <div id="fileList" class="mt-4 space-y-2"></div>
                 </div>
                 <div class="pt-4">
-                    <button type="submit" class="w-full bg-blue-600 text-white py-4 rounded-2xl font-black uppercase tracking-widest hover:bg-blue-700 transition shadow-lg shadow-blue-100 active:scale-95">
+                    <button type="submit" id="submitBtn" class="w-full bg-blue-600 text-white py-4 rounded-2xl font-black uppercase tracking-widest hover:bg-blue-700 transition shadow-lg shadow-blue-100 active:scale-95 disabled:opacity-50 disabled:cursor-not-allowed">
                         Confirm Submission
                     </button>
-                    <p class="text-[10px] text-gray-400 text-center mt-4 font-medium italic">New submissions will overwrite previous attempts.</p>
+                    <p class="text-[10px] text-gray-400 text-center mt-4 font-medium italic">New submissions will overwrite previous ungraded attempts.</p>
                 </div>
             </form>
         </div>
@@ -65,59 +65,113 @@
         const dropzone = document.getElementById('dropzone');
         const fileInput = document.getElementById('fileInput');
         const fileList = document.getElementById('fileList');
+        const submitBtn = document.getElementById('submitBtn');
 
         let selectedFiles = [];
+        let assignmentMap = new Map();
+
+        function escapeHtml(val) {
+            return String(val ?? '')
+                .replace(/&/g, '&amp;')
+                .replace(/</g, '&lt;')
+                .replace(/>/g, '&gt;')
+                .replace(/"/g, '&quot;')
+                .replace(/'/g, '&#39;');
+        }
+
+        function safeUrl(url) {
+            if (!url || typeof url !== 'string') return '#';
+            const trimmed = url.trim();
+            if (/^https?:\/\//i.test(trimmed) || (trimmed.startsWith('/') && !trimmed.startsWith('//'))) {
+                return trimmed;
+            }
+            return '#';
+        }
 
         async function fetchAssignments() {
             try {
                 const res = await fetch('/api/student/assignments');
-                if (res.ok) {
-                    const { assignments, submissions } = await res.json();
-                    renderAssignments(assignments, submissions);
+                if (!res.ok) {
+                    if (res.status === 401 || res.status === 403) {
+                        window.location.href = '/api/auth/login';
+                        return;
+                    }
+                    throw new Error('Failed to load assignments');
                 }
+                const { assignments, submissions } = await res.json();
+                renderAssignments(assignments || [], submissions || []);
             } catch (err) {
-                grid.innerHTML = '<p class="text-center text-red-500 py-10 font-bold">Failed to load assignments.</p>';
+                grid.innerHTML = '<p class="col-span-full text-center text-red-500 py-10 font-bold">Failed to load assignments.</p>';
+                showToast('Failed to load assignments', 'error');
             }
         }
 
         function renderAssignments(assignments, submissions) {
+            assignmentMap = new Map();
             if (!assignments.length) {
-                grid.innerHTML = '<div class="col-span-full text-center py-20 text-gray-400 font-bold italic">No assignments posted for your courses.</div>';
+                grid.innerHTML = '<div class="col-span-full text-center py-20 text-gray-400 font-bold italic">No assignments posted for your courses or classes.</div>';
                 return;
             }
 
             grid.innerHTML = assignments.map(a => {
+                assignmentMap.set(String(a._id), a);
                 const submission = submissions.find(s => String(s.assignment) === String(a._id));
                 const isSubmitted = !!submission;
                 const status = isSubmitted ? (submission.status || 'submitted') : 'pending';
+                const isGraded = status === 'graded';
                 const statusStyles = {
                     pending: 'bg-yellow-100 text-yellow-700',
                     submitted: 'bg-blue-100 text-blue-700',
                     graded: 'bg-green-100 text-green-700',
                     late: 'bg-red-100 text-red-700'
                 };
+                const contextLabel = a.course?.title || (a.class?.name ? `Class: ${a.class.name}` : 'General');
+                const attachments = Array.isArray(submission?.attachments) ? submission.attachments.filter(u => safeUrl(u) !== '#') : [];
 
                 return `
                     <div class="bg-white p-8 rounded-3xl shadow-sm border border-gray-100 flex flex-col h-full hover:shadow-xl hover:shadow-blue-500/5 transition duration-300">
                         <div class="flex justify-between items-start mb-6">
-                            <span class="px-2.5 py-1 ${statusStyles[status]} rounded-lg text-[10px] font-black uppercase tracking-widest">
-                                ${status}
+                            <span class="px-2.5 py-1 ${statusStyles[status] || statusStyles.pending} rounded-lg text-[10px] font-black uppercase tracking-widest">
+                                ${escapeHtml(status)}
                             </span>
                             <span class="text-[10px] text-gray-400 font-black uppercase tracking-tighter">
                                 Due: ${new Date(a.dueDate).toLocaleDateString()}
                             </span>
                         </div>
-                        <h3 class="text-xl font-bold text-gray-900 mb-2">${a.title}</h3>
+                        <h3 class="text-xl font-bold text-gray-900 mb-2">${escapeHtml(a.title)}</h3>
                         <div class="flex items-center gap-2 mb-4">
                             <i class="fa-solid fa-book-open text-[10px] text-blue-500"></i>
-                            <p class="text-xs text-gray-500 font-bold uppercase tracking-tight">${a.course?.title || 'General'}</p>
+                            <p class="text-xs text-gray-500 font-bold uppercase tracking-tight">${escapeHtml(contextLabel)}</p>
                         </div>
-                        <p class="text-gray-500 text-sm mb-8 flex-1 line-clamp-3 leading-relaxed">${a.description}</p>
-                        
+                        <p class="text-gray-500 text-sm mb-4 flex-1 line-clamp-3 leading-relaxed">${escapeHtml(a.description)}</p>
+                        ${isGraded ? `
+                            <div class="mb-4 p-4 bg-green-50/70 rounded-2xl border border-green-100">
+                                <div class="flex justify-between items-center">
+                                    <span class="text-[10px] font-black uppercase tracking-widest text-green-700">Grade</span>
+                                    <span class="text-sm font-black text-green-800">${escapeHtml(submission.grade ?? 0)} / ${escapeHtml(a.maxPoints || 100)}</span>
+                                </div>
+                                ${submission.feedback ? `<p class="text-xs text-green-700 mt-1 italic">"${escapeHtml(submission.feedback)}"</p>` : ''}
+                            </div>
+                        ` : ''}
+                        ${attachments.length ? `
+                            <div class="mb-4 flex flex-wrap gap-2">
+                                ${attachments.map((url, idx) => `
+                                    <a href="${escapeHtml(safeUrl(url))}" target="_blank" rel="noopener noreferrer" class="inline-flex items-center gap-1.5 px-3 py-1 bg-blue-50 text-blue-600 rounded-lg text-[10px] font-bold hover:bg-blue-100 transition">
+                                        <i class="fa-solid fa-paperclip"></i> Attachment ${idx + 1}
+                                    </a>
+                                `).join('')}
+                            </div>
+                        ` : ''}
                         <div class="pt-6 border-t border-gray-50">
-                            <button data-action="submit" data-id="${a._id}" data-title="${a.title}" class="w-full ${isSubmitted ? 'bg-gray-100 text-gray-600' : 'bg-blue-600 text-white'} py-3 rounded-2xl font-black text-xs uppercase tracking-widest hover:brightness-110 transition shadow-sm active:scale-95">
-                                ${isSubmitted ? 'Update Submission' : 'Submit Assignment'}
-                            </button>
+                            ${isGraded ? `
+                                <button type="button" disabled class="w-full bg-green-50 text-green-700 py-3 rounded-2xl font-black text-xs uppercase tracking-widest cursor-not-allowed">
+                                    Graded (Locked)
+                                </button>
+                            ` : `
+                                <button data-action="submit" data-id="${escapeHtml(a._id)}" class="w-full ${isSubmitted ? 'bg-gray-100 text-gray-600' : 'bg-blue-600 text-white'} py-3 rounded-2xl font-black text-xs uppercase tracking-widest hover:brightness-110 transition shadow-sm active:scale-95">
+                                    ${isSubmitted ? 'Update Submission' : 'Submit Assignment'}
+                                </button>
+                            `}
                         </div>
                     </div>
                 `;
@@ -128,13 +182,16 @@
         grid.addEventListener('click', (e) => {
             const btn = e.target.closest('button[data-action="submit"]');
             if (btn) {
-                window.openSubmissionModal(btn.dataset.id, btn.dataset.title);
+                const a = assignmentMap.get(String(btn.dataset.id));
+                window.openSubmissionModal(btn.dataset.id, a?.title || 'Assignment');
             }
         });
 
         window.openSubmissionModal = (id, title) => {
             document.getElementById('assignmentId').value = id;
             document.getElementById('modalTitle').textContent = `Submit: ${title}`;
+            form.content.value = '';
+            fileInput.value = '';
             modal.classList.remove('hidden');
             modal.classList.add('flex');
             selectedFiles = [];
@@ -146,16 +203,43 @@
             modal.classList.remove('flex');
         };
 
-        dropzone.onclick = () => fileInput.click();
-        fileInput.onchange = (e) => {
-            selectedFiles = Array.from(e.target.files);
+        function handleFileSelection(files) {
+            const incoming = Array.from(files || []);
+            const maxBytes = 10 * 1024 * 1024;
+            const valid = [];
+            for (const f of incoming) {
+                if (f.size > maxBytes) {
+                    showToast(`"${f.name}" exceeds the 10MB limit.`, 'error');
+                    continue;
+                }
+                valid.push(f);
+            }
+            if (valid.length > 5) {
+                showToast('Maximum 5 files allowed per submission.', 'error');
+            }
+            selectedFiles = valid.slice(0, 5);
             renderFileList();
-        };
+        }
+
+        dropzone.onclick = () => fileInput.click();
+        dropzone.addEventListener('dragover', (e) => {
+            e.preventDefault();
+            dropzone.classList.add('border-blue-500', 'bg-blue-50/40');
+        });
+        dropzone.addEventListener('dragleave', () => {
+            dropzone.classList.remove('border-blue-500', 'bg-blue-50/40');
+        });
+        dropzone.addEventListener('drop', (e) => {
+            e.preventDefault();
+            dropzone.classList.remove('border-blue-500', 'bg-blue-50/40');
+            handleFileSelection(e.dataTransfer?.files);
+        });
+        fileInput.onchange = (e) => handleFileSelection(e.target.files);
 
         function renderFileList() {
             fileList.innerHTML = selectedFiles.map((f, i) => `
                 <div class="flex justify-between items-center p-3 bg-blue-50 text-blue-700 rounded-xl text-xs font-bold">
-                    <span class="truncate pr-4"><i class="fa-solid fa-paperclip mr-2"></i>${f.name}</span>
+                    <span class="truncate pr-4"><i class="fa-solid fa-paperclip mr-2"></i>${escapeHtml(f.name)}</span>
                     <button type="button" data-action="remove-file" data-index="${i}" class="text-blue-400 hover:text-red-500 transition"><i class="fa-solid fa-circle-xmark"></i></button>
                 </div>
             `).join('');
@@ -165,7 +249,7 @@
         fileList.addEventListener('click', (e) => {
             const btn = e.target.closest('button[data-action="remove-file"]');
             if (btn) {
-                window.removeFile(parseInt(btn.dataset.index));
+                window.removeFile(parseInt(btn.dataset.index, 10));
             }
         });
 
@@ -177,39 +261,74 @@
         form.onsubmit = async (e) => {
             e.preventDefault();
             const id = document.getElementById('assignmentId').value;
-            const content = form.content.value;
+            const content = form.content.value.trim();
 
-            // In a real scenario, use FormData for file upload
-            // For now, we simulate the submission
+            if (!content && selectedFiles.length === 0) {
+                showToast('Please write a message or attach at least one file.', 'error');
+                return;
+            }
+
+            submitBtn.disabled = true;
+            submitBtn.textContent = selectedFiles.length ? 'Uploading & Submitting...' : 'Submitting...';
+
             try {
-                const res = await fetch(`/api/student/assignments/${id}`, {
+                const uploadedUrls = [];
+                for (const file of selectedFiles) {
+                    const formData = new FormData();
+                    formData.append('file', file);
+                    const uploadRes = await fetch('/api/student/assignments/upload', {
+                        method: 'POST',
+                        body: formData
+                    });
+                    const uploadData = await uploadRes.json().catch(() => ({}));
+                    if (!uploadRes.ok || !uploadData.url) {
+                        throw new Error(uploadData.message || `Failed to upload "${file.name}"`);
+                    }
+                    uploadedUrls.push(uploadData.url);
+                }
+
+                const res = await fetch(`/api/student/assignments/${encodeURIComponent(id)}`, {
                     method: 'POST',
                     headers: { 'Content-Type': 'application/json' },
-                    body: JSON.stringify({ content })
+                    body: JSON.stringify({ content, attachments: uploadedUrls })
                 });
 
+                const data = await res.json().catch(() => ({}));
                 if (res.ok) {
                     showToast('Assignment submitted successfully', 'success');
                     modal.classList.add('hidden');
                     modal.classList.remove('flex');
+                    selectedFiles = [];
+                    fileList.innerHTML = '';
                     fetchAssignments();
                 } else {
-                    showToast('Failed to submit assignment', 'error');
+                    showToast(data.message || 'Failed to submit assignment', 'error');
                 }
             } catch (err) {
-                showToast('An error occurred', 'error');
+                showToast(err?.message || 'An error occurred while submitting', 'error');
+            } finally {
+                submitBtn.disabled = false;
+                submitBtn.textContent = 'Confirm Submission';
             }
         };
 
         async function fetchProfile() {
             try {
                 const response = await fetch('/api/student/profile');
+                if (!response.ok) {
+                    if (response.status === 401 || response.status === 403) {
+                        window.location.href = '/api/auth/login';
+                    }
+                    return;
+                }
                 const { user } = await response.json();
                 if (window.initSocket) window.initSocket(user);
                 customElements.whenDefined('ui-navbar').then(() => {
-                    document.querySelector('ui-navbar').renderLinks(user);
+                    document.querySelector('ui-navbar')?.renderLinks(user);
                 });
-            } catch (err) {}
+            } catch (err) {
+                console.error('Failed to load profile:', err);
+            }
         }
 
         fetchProfile();

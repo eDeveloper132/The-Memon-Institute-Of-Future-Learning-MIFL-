@@ -1144,37 +1144,192 @@ export const getEnrollmentRequests = async (req: Request, res: Response) => {
 export const processEnrollmentRequest = async (req: any, res: Response) => {
     try {
         const { id } = req.params;
-        const { status } = req.body; // 'approved' or 'denied'
+        const { status } = req.body; // strictly 'approved' or 'denied'
 
-        const request = await EnrollmentRequest.findById(id);
-        if (!request) return res.status(404).json({ message: 'Request not found' });
+        if (!mongoose.Types.ObjectId.isValid(String(id))) {
+            return res.status(400).json({ message: 'Invalid enrollment request ID' });
+        }
+        if (status !== 'approved' && status !== 'denied') {
+            return res.status(400).json({ message: 'Status must be either "approved" or "denied"' });
+        }
 
-        request.status = status;
-        request.processedAt = new Date();
-        request.processedBy = req.user.id;
-        await request.save();
+        const existingRequest = await EnrollmentRequest.findById(id);
+        if (!existingRequest) return res.status(404).json({ message: 'Request not found' });
+
+        if (existingRequest.status !== 'pending') {
+            return res.status(409).json({
+                message: `Enrollment request has already been ${existingRequest.status} and cannot be modified`,
+            });
+        }
+
+        // Revalidate target existence, capacity, and one-active-class invariant BEFORE claiming approval
+        if (status === 'approved') {
+            if (existingRequest.targetType === 'Class') {
+                const [targetClass, studentRecord] = await Promise.all([
+                    Class.findById(existingRequest.targetId).select('name capacity students batches classTeacher'),
+                    User.findById(existingRequest.student).select('name currentClass'),
+                ]);
+
+                if (!targetClass) {
+                    return res.status(404).json({ message: 'Target class no longer exists' });
+                }
+                if (!studentRecord) {
+                    return res.status(404).json({ message: 'Applicant student no longer exists' });
+                }
+                if (
+                    studentRecord.currentClass &&
+                    String(studentRecord.currentClass) !== String(existingRequest.targetId)
+                ) {
+                    return res.status(409).json({
+                        message: 'Student is already enrolled in another active class',
+                    });
+                }
+
+                const memberIds = new Set<string>();
+                targetClass.students?.forEach((sid: any) => memberIds.add(String(sid)));
+                targetClass.batches?.forEach((b: any) => b.students?.forEach((sid: any) => memberIds.add(String(sid))));
+
+                const alreadyInClass = memberIds.has(String(existingRequest.student));
+                if (
+                    !alreadyInClass &&
+                    typeof targetClass.capacity === 'number' &&
+                    targetClass.capacity > 0 &&
+                    memberIds.size >= targetClass.capacity
+                ) {
+                    return res.status(409).json({
+                        message: `Class "${targetClass.name}" has reached maximum capacity (${targetClass.capacity})`,
+                    });
+                }
+            } else {
+                const targetCourse = await Course.findById(existingRequest.targetId).select('title teacher');
+                if (!targetCourse) {
+                    return res.status(404).json({ message: 'Target course no longer exists' });
+                }
+            }
+        }
+
+        // Atomically claim the pending request so concurrent/duplicate decisions return 409 Conflict
+        const processedAt = new Date();
+        const request = await EnrollmentRequest.findOneAndUpdate(
+            { _id: id, status: 'pending' },
+            {
+                $set: {
+                    status,
+                    processedAt,
+                    processedBy: req.user.id,
+                },
+            },
+            { new: true }
+        );
+
+        if (!request) {
+            return res.status(409).json({
+                message: 'Enrollment request was already processed by another action',
+            });
+        }
+
+        const rollbackRequestToPending = async () => {
+            await EnrollmentRequest.findByIdAndUpdate(request._id, {
+                $set: { status: 'pending' },
+                $unset: { processedAt: '', processedBy: '' },
+            });
+        };
 
         if (status === 'approved') {
-            if (request.targetType === 'Class') {
-                await Class.findByIdAndUpdate(request.targetId, {
-                    $addToSet: { students: request.student }
-                });
-                await User.findByIdAndUpdate(request.student, {
-                    currentClass: request.targetId
-                });
+            let reservedClassSeat = false;
+            let updatedUserClass = false;
+            try {
+                if (request.targetType === 'Class') {
+                    // Step 1: Atomically reserve seat in Class enforcing capacity at write-lock time (prevents capacity race)
+                    const classCapacityFilter: Record<string, unknown> = {
+                        _id: request.targetId,
+                        $or: [
+                            { students: request.student },
+                            { capacity: { $exists: false } },
+                            { capacity: null },
+                            { capacity: { $lte: 0 } },
+                            {
+                                $expr: {
+                                    $lt: [
+                                        { $size: { $ifNull: ['$students', []] } },
+                                        '$capacity',
+                                    ],
+                                },
+                            },
+                        ],
+                    };
+                    const updatedClass = await Class.findOneAndUpdate(
+                        classCapacityFilter,
+                        { $addToSet: { students: request.student } },
+                        { new: true }
+                    );
+                    if (!updatedClass) {
+                        await rollbackRequestToPending();
+                        return res.status(409).json({
+                            message: 'Class has reached maximum capacity or no longer exists',
+                        });
+                    }
+                    reservedClassSeat = true;
 
-                // Automated Role Transition: User/Applicant -> Student (Active)
-                await RoleService.transition({
-                    userId: String(request.student),
-                    newRole: 'student',
-                    trigger: 'ENROLLMENT_APPROVAL',
-                    reason: `Approved enrollment for Class ID: ${request.targetId}`,
-                    changedBy: req.user.id
-                });
-            } else {
-                await Course.findByIdAndUpdate(request.targetId, {
-                    $addToSet: { enrolledStudents: request.student }
-                });
+                    // Step 2: Atomically guard one-active-class invariant on User.currentClass
+                    const updatedStudent = await User.findOneAndUpdate(
+                        {
+                            _id: request.student,
+                            $or: [
+                                { currentClass: null },
+                                { currentClass: { $exists: false } },
+                                { currentClass: request.targetId },
+                            ],
+                        },
+                        { $set: { currentClass: request.targetId } },
+                        { new: true }
+                    );
+
+                    if (!updatedStudent) {
+                        await Class.findByIdAndUpdate(request.targetId, {
+                            $pull: { students: request.student },
+                        });
+                        await rollbackRequestToPending();
+                        return res.status(409).json({
+                            message: 'Student was concurrently enrolled in another active class',
+                        });
+                    }
+                    updatedUserClass = true;
+
+                    // Step 3: Automated Role Transition: User/Applicant -> Student (Active)
+                    await RoleService.transition({
+                        userId: String(request.student),
+                        newRole: 'student',
+                        trigger: 'ENROLLMENT_APPROVAL',
+                        reason: `Approved enrollment for Class ID: ${request.targetId}`,
+                        changedBy: req.user.id
+                    });
+                } else {
+                    const updatedCourse = await Course.findByIdAndUpdate(
+                        request.targetId,
+                        { $addToSet: { enrolledStudents: request.student } },
+                        { new: true }
+                    );
+                    if (!updatedCourse) {
+                        await rollbackRequestToPending();
+                        return res.status(404).json({ message: 'Target course no longer exists' });
+                    }
+                }
+            } catch (membershipErr) {
+                // Full compensating rollback in reverse order so partial writes NEVER persist
+                if (updatedUserClass) {
+                    await User.findOneAndUpdate(
+                        { _id: request.student, currentClass: request.targetId },
+                        { $unset: { currentClass: '' } }
+                    );
+                }
+                if (reservedClassSeat) {
+                    await Class.findByIdAndUpdate(request.targetId, {
+                        $pull: { students: request.student },
+                    });
+                }
+                await rollbackRequestToPending();
+                throw membershipErr;
             }
         }
 
