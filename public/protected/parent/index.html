@@ -87,7 +87,7 @@
                     list.querySelectorAll('.mark-read-btn').forEach(btn => {
                         btn.onclick = async () => {
                             const res = await fetch(`/api/notifications/${btn.dataset.id}/read`, { method: 'PATCH' });
-                            if (res.ok) fetchNotifications();
+                            if (res.ok) document.dispatchEvent(new CustomEvent('notificationsUpdated'));
                         };
                     });
                 }
@@ -149,13 +149,14 @@
                 customElements.whenDefined('ui-navbar').then(() => {
                     const navbar = document.querySelector('ui-navbar');
                     if (navbar && navbar.renderLinks) {
-                        navbar.renderLinks(user);
+                        navbar.userData = user;
                     }
                 });
                 
                 fetchChildren();
                 fetchNotifications();
                 document.addEventListener('newNotification', () => fetchNotifications());
+                document.addEventListener('notificationsUpdated', () => fetchNotifications());
             } catch (err) {
                 window.location.href = '/api/auth/login';
             }
@@ -164,7 +165,7 @@
         document.getElementById('markAllReadDash').onclick = async () => {
             try {
                 const res = await fetch('/api/notifications/read-all', { method: 'PATCH' });
-                if (res.ok) fetchNotifications();
+                if (res.ok) document.dispatchEvent(new CustomEvent('notificationsUpdated'));
             } catch (err) { console.error(err); }
         };
 

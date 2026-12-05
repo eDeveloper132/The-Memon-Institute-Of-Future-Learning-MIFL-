@@ -105,7 +105,7 @@
                 
                 customElements.whenDefined('ui-navbar').then(() => {
                     const navbar = document.querySelector('ui-navbar');
-                    if (navbar) navbar.renderLinks(user);
+                    if (navbar) navbar.userData = user;
                 });
 
                 // Parallel fetch of all components
@@ -174,41 +174,71 @@
         }
 
         async function updateNotices() {
-            const res = await fetch('/api/student/notices');
-            if (res.ok) {
-                const data = await res.json();
-                const notices = data.notices || [];
-                const list = document.getElementById('noticesList');
-                
-                if (notices.length === 0) {
-                    list.innerHTML = '<p class="text-gray-400 text-center py-8 font-medium italic">No new notices.</p>';
-                } else {
-                    const typeIcons = {
-                        academic: 'fa-book',
-                        exam: 'fa-file-pen',
-                        holiday: 'fa-calendar-day',
-                        event: 'fa-star',
-                        admin: 'fa-bullhorn'
-                    };
+            const list = document.getElementById('noticesList');
+            const [notifRes, noticeRes] = await Promise.all([
+                fetch('/api/notifications?status=unread'),
+                fetch('/api/student/notices')
+            ]);
 
-                    list.innerHTML = notices.slice(0, 3).map(n => `
-                        <div class="p-4 rounded-xl bg-gray-50 border border-gray-100 ${n.isPinned ? 'border-l-4 border-l-orange-500' : 'border-l-4 border-l-blue-500'} hover:border-blue-200 transition">
-                            <div class="flex justify-between items-start mb-2">
-                                <div class="flex items-center gap-2">
-                                    <i class="fa-solid ${typeIcons[n.type] || 'fa-bullhorn'} text-xs ${n.isPinned ? 'text-orange-500' : 'text-blue-500'}"></i>
-                                    <p class="font-bold text-gray-900 truncate">${n.title}</p>
-                                </div>
-                                ${n.isPinned ? '<span class="text-[8px] font-black uppercase text-orange-500 bg-orange-50 px-1.5 py-0.5 rounded border border-orange-100">Pinned</span>' : ''}
-                            </div>
-                            <p class="text-xs text-gray-500 line-clamp-2 mb-2">${n.content}</p>
-                            <div class="flex justify-between items-center text-[9px] font-bold text-gray-400 uppercase tracking-tight">
-                                <span>${n.author?.name || 'Academic Dept'}</span>
-                                <span>${new Date(n.createdAt).toLocaleDateString()}</span>
-                            </div>
-                        </div>
-                    `).join('');
-                }
+            const notifications = notifRes.ok ? ((await notifRes.json()).notifications || []) : [];
+            const notices = noticeRes.ok ? ((await noticeRes.json()).notices || []) : [];
+
+            if (notifications.length === 0 && notices.length === 0) {
+                list.innerHTML = '<p class="text-gray-400 text-center py-8 font-medium italic">No new alerts or notices.</p>';
+                return;
             }
+
+            const notifHtml = notifications.slice(0, 4).map(n => `
+                <div class="p-4 rounded-xl bg-blue-50/70 border border-blue-100 border-l-4 border-l-blue-600 relative group hover:shadow-sm transition">
+                    <div class="flex justify-between items-start mb-1 pr-6">
+                        <div class="flex items-center gap-2">
+                            <i class="fa-solid fa-bell text-xs text-blue-600"></i>
+                            <p class="font-bold text-gray-900 text-sm">${n.title}</p>
+                        </div>
+                        <span class="text-[9px] font-black uppercase text-blue-600 bg-white px-1.5 py-0.5 rounded border border-blue-100">${n.type}</span>
+                    </div>
+                    <p class="text-xs text-gray-600 line-clamp-2 mb-1">${n.content}</p>
+                    <p class="text-[9px] font-bold text-gray-400 uppercase">${new Date(n.createdAt).toLocaleString()}</p>
+                    <button data-read-notif-id="${n._id}" class="student-mark-read-btn absolute top-3 right-3 text-gray-400 hover:text-blue-600 opacity-0 group-hover:opacity-100 transition" title="Mark read">
+                        <i class="fa-solid fa-check"></i>
+                    </button>
+                </div>
+            `).join('');
+
+            const typeIcons = {
+                academic: 'fa-book',
+                exam: 'fa-file-pen',
+                holiday: 'fa-calendar-day',
+                event: 'fa-star',
+                admin: 'fa-bullhorn'
+            };
+
+            const noticeHtml = notices.slice(0, 3).map(n => `
+                <div class="p-4 rounded-xl bg-gray-50 border border-gray-100 ${n.isPinned ? 'border-l-4 border-l-orange-500' : 'border-l-4 border-l-indigo-500'} hover:border-blue-200 transition">
+                    <div class="flex justify-between items-start mb-2">
+                        <div class="flex items-center gap-2">
+                            <i class="fa-solid ${typeIcons[n.type] || 'fa-bullhorn'} text-xs ${n.isPinned ? 'text-orange-500' : 'text-indigo-500'}"></i>
+                            <p class="font-bold text-gray-900 truncate">${n.title}</p>
+                        </div>
+                        ${n.isPinned ? '<span class="text-[8px] font-black uppercase text-orange-500 bg-orange-50 px-1.5 py-0.5 rounded border border-orange-100">Pinned</span>' : ''}
+                    </div>
+                    <p class="text-xs text-gray-500 line-clamp-2 mb-2">${n.content}</p>
+                    <div class="flex justify-between items-center text-[9px] font-bold text-gray-400 uppercase tracking-tight">
+                        <span>${n.author?.name || 'Academic Dept'}</span>
+                        <span>${new Date(n.createdAt).toLocaleDateString()}</span>
+                    </div>
+                </div>
+            `).join('');
+
+            list.innerHTML = notifHtml + noticeHtml;
+
+            list.querySelectorAll('.student-mark-read-btn').forEach(btn => {
+                btn.addEventListener('click', async () => {
+                    const id = btn.getAttribute('data-read-notif-id');
+                    const res = await fetch(`/api/notifications/${id}/read`, { method: 'PATCH' });
+                    if (res.ok) document.dispatchEvent(new CustomEvent('notificationsUpdated'));
+                });
+            });
         }
 
         async function updateEnrollmentOpportunities() {
@@ -314,6 +344,21 @@
                 showToast('Network error', 'error');
             }
         };
+
+        document.getElementById('markAllReadDash')?.addEventListener('click', async () => {
+            try {
+                const res = await fetch('/api/notifications/read-all', { method: 'PATCH' });
+                if (res.ok) {
+                    showToast('All notifications marked as read');
+                    document.dispatchEvent(new CustomEvent('notificationsUpdated'));
+                }
+            } catch (err) {
+                console.error(err);
+            }
+        });
+
+        document.addEventListener('newNotification', () => updateNotices());
+        document.addEventListener('notificationsUpdated', () => updateNotices());
 
         document.getElementById('refreshBtn').onclick = async () => {
             const btn = document.getElementById('refreshBtn');

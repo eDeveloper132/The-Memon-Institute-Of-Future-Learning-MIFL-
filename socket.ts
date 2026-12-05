@@ -1,8 +1,31 @@
 import { Server } from 'socket.io';
+import jwt from 'jsonwebtoken';
 import { Message } from './schemas/models/message.model.js';
+import { User } from './schemas/models/user.model.js';
+import { Class } from './schemas/models/class.model.js';
+import { ChatGroup } from './schemas/models/chatGroup.model.js';
+import { NotificationService } from './services/notification.service.js';
 import chalk from 'chalk';
 
 let io: Server;
+
+interface SocketAuthUser {
+    id: string;
+    role: string;
+}
+
+export function extractTokenFromCookie(cookieHeader?: string): string | undefined {
+    if (!cookieHeader) return undefined;
+    for (const part of cookieHeader.split(';')) {
+        const idx = part.indexOf('=');
+        if (idx === -1) continue;
+        const key = part.slice(0, idx).trim();
+        if (key === 'token') {
+            return decodeURIComponent(part.slice(idx + 1).trim());
+        }
+    }
+    return undefined;
+}
 
 export const getIO = () => {
     if (!io) {
@@ -14,108 +37,206 @@ export const getIO = () => {
 export const setupSocket = (httpServer: any) => {
     io = new Server(httpServer, {
         cors: {
-            origin: "*",
-            methods: ["GET", "POST"]
+            origin: true,
+            credentials: true,
+            methods: ['GET', 'POST'],
+        },
+    });
+
+    // Authenticate every Socket.IO connection via JWT cookie / auth token / Bearer header
+    io.use((socket, next) => {
+        try {
+            const cookieToken = extractTokenFromCookie(socket.handshake.headers.cookie);
+            const authToken = typeof socket.handshake.auth?.token === 'string'
+                ? socket.handshake.auth.token
+                : undefined;
+            const bearerHeader = socket.handshake.headers.authorization;
+            const bearerToken = typeof bearerHeader === 'string' && bearerHeader.startsWith('Bearer ')
+                ? bearerHeader.slice(7).trim()
+                : undefined;
+
+            const token = cookieToken || authToken || bearerToken;
+            if (!token) {
+                return next(new Error('Authentication required'));
+            }
+
+            const decoded = jwt.verify(token, process.env.JWT_SECRET || 'secret') as { id?: string; role?: string };
+            if (!decoded?.id || !decoded?.role) {
+                return next(new Error('Invalid authentication token'));
+            }
+
+            socket.data.user = {
+                id: String(decoded.id),
+                role: String(decoded.role),
+            } satisfies SocketAuthUser;
+            return next();
+        } catch {
+            return next(new Error('Invalid or expired token'));
         }
     });
 
     io.on('connection', (socket) => {
-        console.log(chalk.cyan(`[Socket] User connected: ${socket.id}`));
+        const authUser = socket.data.user as SocketAuthUser;
+        const authUserId = authUser.id;
+        const authRole = authUser.role;
 
-        // User joins their own room based on their ID
+        // Automatically bind socket to verified personal & role rooms
+        socket.join(authUserId);
+        socket.join(`role:${authRole}`);
+        console.log(chalk.cyan(`[Socket] Authenticated user connected: ${authUserId} [${authRole}] (${socket.id})`));
+
+        // Personal room join: only allow joining own verified userId
         socket.on('join', (userId) => {
-            socket.join(userId);
-            console.log(chalk.cyan(`[Socket] User ${userId} joined their personal room`));
+            if (String(userId) !== authUserId) {
+                console.warn(chalk.yellow(`[Socket] Denied unauthorized personal room join by ${authUserId} for ${userId}`));
+                return;
+            }
+            socket.join(authUserId);
         });
 
-        // Join a class-specific room for broadcasts
-        socket.on('joinClass', (classId) => {
-            socket.join(`class:${classId}`);
-            console.log(chalk.cyan(`[Socket] User joined class room: class:${classId}`));
-        });
-
-        // Join a role-specific room (e.g., role:admin)
+        // Role room join: only allow joining own verified role
         socket.on('joinRole', (role) => {
-            socket.join(`role:${role}`);
-            console.log(chalk.cyan(`[Socket] User joined role room: role:${role}`));
+            if (String(role) !== authRole) {
+                console.warn(chalk.yellow(`[Socket] Denied unauthorized role room join by ${authUserId} [${authRole}] for role:${role}`));
+                return;
+            }
+            socket.join(`role:${authRole}`);
         });
 
-        // Join a group-specific room
-        socket.on('joinGroup', (groupId) => {
-            socket.join(`group:${groupId}`);
-            console.log(chalk.cyan(`[Socket] User joined group room: group:${groupId}`));
-        });
-
-        // Handle sending a message
-        socket.on('sendMessage', async (data) => {
-            const { sender, receiver, groupId, content, attachments } = data;
+        // Class room join: verify membership/teaching assignment or admin role
+        socket.on('joinClass', async (classId) => {
             try {
+                if (!classId) return;
+                if (authRole === 'admin') {
+                    socket.join(`class:${classId}`);
+                    return;
+                }
+                const [isClassMember, studentMatch] = await Promise.all([
+                    Class.exists({
+                        _id: classId,
+                        $or: [
+                            { classTeacher: authUserId },
+                            { students: authUserId },
+                            { 'batches.students': authUserId },
+                        ],
+                    }),
+                    User.exists({ _id: authUserId, currentClass: classId }),
+                ]);
+
+                if (!isClassMember && !studentMatch) {
+                    console.warn(chalk.yellow(`[Socket] Denied unauthorized class room join by ${authUserId} for class:${classId}`));
+                    return;
+                }
+                socket.join(`class:${classId}`);
+            } catch (err) {
+                console.error(chalk.red('[Socket] joinClass authorization error:'), err);
+            }
+        });
+
+        // Group room join: verify ChatGroup membership or admin role
+        socket.on('joinGroup', async (groupId) => {
+            try {
+                if (!groupId) return;
+                if (authRole === 'admin') {
+                    socket.join(`group:${groupId}`);
+                    return;
+                }
+                const isMember = await ChatGroup.exists({ _id: groupId, members: authUserId });
+                if (!isMember) {
+                    console.warn(chalk.yellow(`[Socket] Denied unauthorized group room join by ${authUserId} for group:${groupId}`));
+                    return;
+                }
+                socket.join(`group:${groupId}`);
+            } catch (err) {
+                console.error(chalk.red('[Socket] joinGroup authorization error:'), err);
+            }
+        });
+
+        // Handle sending a message (always enforce authenticated sender)
+        socket.on('sendMessage', async (data) => {
+            const { receiver, groupId, content, attachments } = data || {};
+            if (!content && (!Array.isArray(attachments) || attachments.length === 0)) return;
+
+            try {
+                if (groupId && authRole !== 'admin') {
+                    const isMember = await ChatGroup.exists({ _id: groupId, members: authUserId });
+                    if (!isMember) {
+                        console.warn(chalk.yellow(`[Socket] Denied unauthorized group message by ${authUserId} to group:${groupId}`));
+                        return;
+                    }
+                }
+
                 const newMessage = await Message.create({
-                    sender,
+                    sender: authUserId,
                     receiver: receiver || undefined,
                     group: groupId || undefined,
                     content,
-                    attachments: attachments || []
+                    attachments: attachments || [],
                 });
 
                 if (groupId) {
-                    // Emit to group room
                     io.to(`group:${groupId}`).emit('receiveMessage', newMessage);
                 } else if (receiver) {
-                    // Emit to receiver's room and sender's room
-                    io.to(receiver).emit('receiveMessage', newMessage);
-                    io.to(sender).emit('messageSent', newMessage);
+                    io.to(String(receiver)).emit('receiveMessage', newMessage);
+                    io.to(authUserId).emit('messageSent', newMessage);
+
+                    const isOnline = (io.sockets.adapter.rooms.get(String(receiver))?.size ?? 0) > 0;
+                    if (!isOnline && content) {
+                        const senderUser = await User.findById(authUserId).select('name');
+                        await NotificationService.sendThrottledMessageAlert({
+                            senderId: authUserId,
+                            senderName: senderUser?.name || 'Someone',
+                            recipientId: String(receiver),
+                            content: String(content),
+                        });
+                    }
                 }
             } catch (error) {
                 console.error(chalk.red('[Socket] Error saving message:'), error);
             }
         });
 
-        // Typing Indicators
+        // Typing Indicators (bound to authenticated userId)
         socket.on('typing', (data) => {
-            const { receiverId, groupId, userId, userName } = data;
-            const payload = { userId, userName, groupId };
+            const { receiverId, groupId, userName } = data || {};
+            const payload = { userId: authUserId, userName, groupId };
             if (groupId) {
                 socket.to(`group:${groupId}`).emit('userTyping', payload);
             } else if (receiverId) {
-                socket.to(receiverId).emit('userTyping', payload);
+                socket.to(String(receiverId)).emit('userTyping', payload);
             }
         });
 
         socket.on('stopTyping', (data) => {
-            const { receiverId, groupId, userId } = data;
-            const payload = { userId, groupId };
+            const { receiverId, groupId } = data || {};
+            const payload = { userId: authUserId, groupId };
             if (groupId) {
                 socket.to(`group:${groupId}`).emit('userStoppedTyping', payload);
             } else if (receiverId) {
-                socket.to(receiverId).emit('userStoppedTyping', payload);
+                socket.to(String(receiverId)).emit('userStoppedTyping', payload);
             }
         });
 
-        // Read Receipts
+        // Read Receipts (always enforce authenticated reader)
         socket.on('messagesRead', async (data) => {
-            const { messageIds, groupId, userId } = data;
-            if (!messageIds || messageIds.length === 0) return;
+            const { messageIds, groupId } = data || {};
+            if (!messageIds || !Array.isArray(messageIds) || messageIds.length === 0) return;
 
             try {
                 if (groupId) {
-                    // Update readBy array for group messages
                     await Message.updateMany(
-                        { _id: { $in: messageIds }, group: groupId, readBy: { $ne: userId } },
-                        { $addToSet: { readBy: userId } }
+                        { _id: { $in: messageIds }, group: groupId, readBy: { $ne: authUserId } },
+                        { $addToSet: { readBy: authUserId } }
                     );
-                    io.to(`group:${groupId}`).emit('readReceipt', { messageIds, readBy: userId, groupId });
+                    io.to(`group:${groupId}`).emit('readReceipt', { messageIds, readBy: authUserId, groupId });
                 } else {
-                    // Update isRead boolean for DMs
                     await Message.updateMany(
-                        { _id: { $in: messageIds }, receiver: userId, isRead: false },
+                        { _id: { $in: messageIds }, receiver: authUserId, isRead: false },
                         { $set: { isRead: true } }
                     );
-                    // We need to notify the original sender that their messages were read.
-                    // We find the sender of the first message to know who to notify.
                     const sampleMsg = await Message.findById(messageIds[0]);
                     if (sampleMsg && sampleMsg.sender) {
-                        io.to(sampleMsg.sender.toString()).emit('readReceipt', { messageIds, readBy: userId });
+                        io.to(sampleMsg.sender.toString()).emit('readReceipt', { messageIds, readBy: authUserId });
                     }
                 }
             } catch (error) {
@@ -124,7 +245,7 @@ export const setupSocket = (httpServer: any) => {
         });
 
         socket.on('disconnect', () => {
-            console.log(chalk.cyan(`[Socket] User disconnected: ${socket.id}`));
+            console.log(chalk.cyan(`[Socket] User disconnected: ${authUserId} (${socket.id})`));
         });
     });
 

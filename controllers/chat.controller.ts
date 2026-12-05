@@ -4,6 +4,7 @@ import { Message } from '../schemas/models/message.model.js';
 import { User } from '../schemas/models/user.model.js';
 import { Class } from '../schemas/models/class.model.js';
 import { NotificationService } from '../services/notification.service.js';
+import { getPortalBaseUrl } from '../services/mail.service.js';
 import { sanityService } from '../services/sanity.service.js';
 import mongoose from 'mongoose';
 import chalk from 'chalk';
@@ -358,30 +359,27 @@ export const sendMessage = async (req: any, res: Response) => {
             }
         }
 
-        res.status(201).json({ message: newMessage });
-
-        // Notify via NotificationService (handles offline email if configured)
+        // Notify receiver via NotificationService (throttled & awaited safely before response for Vercel)
         if (receiver) {
-            setImmediate(async () => {
-                try {
-                    // Check if user is online in the socket room
-                    const isOnline = req.io?.sockets.adapter.rooms.get(receiver)?.size > 0;
-                    
-                    if (!isOnline) {
-                        await NotificationService.send({
-                            recipient: new mongoose.Types.ObjectId(receiver) as any,
-                            type: 'MESSAGE',
-                            title: 'New Offline Message',
-                            content: content.length > 50 ? content.substring(0, 50) + '...' : content,
-                            data: { senderName: (newMessage?.sender as any)?.name || 'Someone', preview: content },
-                            priority: 'medium'
-                        });
-                    }
-                } catch (err) {
-                    console.error('[Chat Controller] Offline notification error:', err);
+            try {
+                const isOnline = (req.io?.sockets.adapter.rooms.get(receiver)?.size ?? 0) > 0;
+                if (!isOnline) {
+                    const protocol = String(req.headers['x-forwarded-proto'] || req.protocol);
+                    const baseUrl = getPortalBaseUrl(req.get('host'), protocol);
+                    await NotificationService.sendThrottledMessageAlert({
+                        senderId: String(userId),
+                        senderName: (newMessage?.sender as any)?.name || 'Someone',
+                        recipientId: String(receiver),
+                        content: String(content),
+                        baseUrl,
+                    });
                 }
-            });
+            } catch (err) {
+                console.error('[Chat Controller] Offline notification error:', err);
+            }
         }
+
+        res.status(201).json({ message: newMessage });
     } catch (error) {
         console.error(chalk.red('[Chat] sendMessage error:'), error);
         res.status(500).json({ message: 'Internal server error' });

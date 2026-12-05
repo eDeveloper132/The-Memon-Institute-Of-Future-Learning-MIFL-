@@ -59,7 +59,7 @@ export class RoleService {
                 type: 'SYSTEM',
                 title: 'Account Role Updated',
                 content: `Your account role has been changed from ${oldRole} to ${newRole}.`,
-                data: { oldRole, newRole, trigger },
+                data: { template: 'account', oldRole, newRole, trigger },
                 priority: 'high'
             });
 

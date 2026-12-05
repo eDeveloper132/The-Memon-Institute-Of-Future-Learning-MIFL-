@@ -147,7 +147,7 @@
                         const id = btn.getAttribute('data-id');
                         try {
                             const res = await fetch(`/api/notifications/${id}/read`, { method: 'PATCH' });
-                            if (res.ok) fetchNotifications();
+                            if (res.ok) document.dispatchEvent(new CustomEvent('notificationsUpdated'));
                         } catch (err) { console.error(err); }
                     };
                 });
@@ -181,6 +181,9 @@
                     document.addEventListener('newNotification', () => {
                         fetchNotifications();
                     });
+                    document.addEventListener('notificationsUpdated', () => {
+                        fetchNotifications();
+                    });
                 }
 
                 if (user.role !== 'admin') { window.location.href = '/'; return; }
@@ -206,7 +209,7 @@
         document.getElementById('markAllReadDash').onclick = async () => {
             try {
                 const res = await fetch('/api/notifications/read-all', { method: 'PATCH' });
-                if (res.ok) fetchNotifications();
+                if (res.ok) document.dispatchEvent(new CustomEvent('notificationsUpdated'));
             } catch (err) { console.error(err); }
         };
 

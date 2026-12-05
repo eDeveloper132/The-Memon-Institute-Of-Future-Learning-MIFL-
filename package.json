@@ -2,12 +2,12 @@
   "name": "mifl",
   "version": "1.0.0",
   "description": "",
-  "main": "index.mjs",
+  "main": "index.js",
   "scripts": {
     "test": "cross-env NODE_ENV=test node --experimental-vm-modules node_modules/jest/bin/jest.js",
     "build": "tsc",
-    "start": "tsc && node index.mjs",
-    "serve": "nodemon index.mjs"
+    "start": "tsc && node index.js",
+    "serve": "nodemon --watch index.ts --watch routes --watch controllers --watch services --watch schemas --watch middlewares --watch config --watch socket.ts --ext ts --exec \"npm run build && node index.js\""
   },
   "keywords": [],
   "author": "Mohammad Ilyas",
@@ -20,7 +20,7 @@
     "./node_modules/@types"
   ],
   "files": [
-    "index.mjs"
+    "index.js"
   ],
   "dependencies": {
     "@sanity/client": "^7.22.1",

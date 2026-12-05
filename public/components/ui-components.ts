@@ -2,16 +2,31 @@
  * MIFL General UI Components (TypeScript)
  */
 
+function escapeUiHtml(value: unknown): string {
+    if (value === null || value === undefined) return '';
+    return String(value).replace(/[&<>"']/g, (ch) => {
+        switch (ch) {
+            case '&': return '&amp;';
+            case '<': return '&lt;';
+            case '>': return '&gt;';
+            case '"': return '&quot;';
+            case "'": return '&#39;';
+            default: return ch;
+        }
+    });
+}
+
 class UINavbar extends HTMLElement {
     private mobileMenuOpen = false;
     private _userData: any = null;
     private _rendered = false;
+    private _notifFilter: 'unread' | 'all' = 'unread';
+    private _loadingNotifs = false;
 
     set userData(value: any) {
         this._userData = value;
         if (this._rendered && value) {
             this.renderLinks(value);
-            this.loadNotifications();
         }
     }
 
@@ -45,8 +60,14 @@ class UINavbar extends HTMLElement {
                             <!-- Dropdown -->
                             <div id="notificationDropdown" class="absolute right-0 mt-2 w-80 bg-white rounded-xl shadow-xl border border-gray-100 hidden z-[1001] max-h-96 flex-col">
                                 <div class="p-3 border-b border-gray-100 flex justify-between items-center bg-gray-50 rounded-t-xl">
-                                    <h3 class="font-bold text-gray-700 text-sm">Notifications</h3>
-                                    <button id="markAllReadBtn" class="text-xs text-blue-600 hover:underline">Mark all read</button>
+                                    <div class="flex items-center gap-2">
+                                        <h3 class="font-bold text-gray-700 text-sm">Notifications</h3>
+                                        <div class="flex bg-gray-200/70 rounded-lg p-0.5 text-[10px] font-bold">
+                                            <button id="notifTabUnread" class="px-2 py-0.5 rounded-md bg-white text-blue-600 shadow-sm transition">Unread</button>
+                                            <button id="notifTabAll" class="px-2 py-0.5 rounded-md text-gray-500 hover:text-gray-800 transition">All</button>
+                                        </div>
+                                    </div>
+                                    <button id="markAllReadBtn" class="text-xs text-blue-600 hover:underline font-semibold">Mark all read</button>
                                 </div>
                                 <div id="notificationList" class="overflow-y-auto flex-1 p-2 space-y-1">
                                     <div class="text-center text-sm text-gray-500 py-4 italic">Loading...</div>
@@ -132,6 +153,31 @@ class UINavbar extends HTMLElement {
         const notificationBellBtn = this.querySelector('#notificationBellBtn');
         const notificationDropdown = this.querySelector('#notificationDropdown');
         const markAllReadBtn = this.querySelector('#markAllReadBtn');
+        const tabUnread = this.querySelector('#notifTabUnread');
+        const tabAll = this.querySelector('#notifTabAll');
+
+        const setFilterTab = (filter: 'unread' | 'all') => {
+            this._notifFilter = filter;
+            if (tabUnread && tabAll) {
+                if (filter === 'unread') {
+                    tabUnread.className = 'px-2 py-0.5 rounded-md bg-white text-blue-600 shadow-sm transition';
+                    tabAll.className = 'px-2 py-0.5 rounded-md text-gray-500 hover:text-gray-800 transition';
+                } else {
+                    tabAll.className = 'px-2 py-0.5 rounded-md bg-white text-blue-600 shadow-sm transition';
+                    tabUnread.className = 'px-2 py-0.5 rounded-md text-gray-500 hover:text-gray-800 transition';
+                }
+            }
+            this.loadNotifications();
+        };
+
+        tabUnread?.addEventListener('click', (e) => {
+            e.stopPropagation();
+            setFilterTab('unread');
+        });
+        tabAll?.addEventListener('click', (e) => {
+            e.stopPropagation();
+            setFilterTab('all');
+        });
 
         // Toggle Notification Dropdown
         notificationBellBtn?.addEventListener('click', (e) => {
@@ -156,17 +202,20 @@ class UINavbar extends HTMLElement {
             try {
                 const res = await fetch('/api/notifications/read-all', { method: 'PATCH' });
                 if (res.ok) {
-                    this.loadNotifications();
                     const badge = this.querySelector('#notificationBadge');
                     if (badge) badge.classList.add('hidden');
+                    document.dispatchEvent(new CustomEvent('notificationsUpdated'));
                 }
             } catch (err) {
                 console.error('Failed to mark all read', err);
             }
         });
 
-        // Listen for real-time notifications
+        // Listen for real-time notifications and cross-component updates
         document.addEventListener('newNotification', () => {
+            this.loadNotifications();
+        });
+        document.addEventListener('notificationsUpdated', () => {
             this.loadNotifications();
         });
 
@@ -273,7 +322,10 @@ class UINavbar extends HTMLElement {
                             </div>
 
                             <div>
-                                <label class="block text-[10px] font-black text-gray-400 uppercase tracking-widest mb-2 ml-1">Email Address (Read-only)</label>
+                                <div class="flex items-center justify-between mb-2 ml-1">
+                                    <label class="block text-[10px] font-black text-gray-400 uppercase tracking-widest">Email Address</label>
+                                    <a href="/api/auth/change-email" class="text-[10px] font-black text-blue-600 hover:underline uppercase tracking-wider">Change Email</a>
+                                </div>
                                 <input type="email" value="${user.email || ''}" class="w-full px-5 py-3.5 bg-gray-100 border border-gray-100 rounded-2xl text-gray-400 font-bold outline-none cursor-not-allowed" disabled>
                             </div>
 
@@ -320,6 +372,30 @@ class UINavbar extends HTMLElement {
                                     </div>
                                 </div>
                             ` : ''}
+
+                            <!-- Notification Preferences -->
+                            <div class="md:col-span-2 bg-blue-50/60 border border-blue-100 p-6 rounded-[2rem] space-y-3">
+                                <div>
+                                    <h4 class="text-xs font-black text-gray-900 uppercase tracking-widest">Notification Preferences</h4>
+                                    <p class="text-[11px] text-gray-500 mt-0.5">Choose how you receive portal alerts for attendance, grades, fees, notices, and messages.</p>
+                                </div>
+                                <div class="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-1">
+                                    <label class="flex items-center gap-3 bg-white px-4 py-3 rounded-xl border border-gray-100 cursor-pointer">
+                                        <input type="checkbox" id="prefEmail" class="w-4 h-4 text-blue-600 rounded focus:ring-blue-500" ${user.notificationPrefs?.email !== false ? 'checked' : ''}>
+                                        <div>
+                                            <div class="text-xs font-bold text-gray-800">Email Alerts</div>
+                                            <div class="text-[10px] text-gray-400">Receive important portal emails</div>
+                                        </div>
+                                    </label>
+                                    <label class="flex items-center gap-3 bg-white px-4 py-3 rounded-xl border border-gray-100 cursor-pointer">
+                                        <input type="checkbox" id="prefInApp" class="w-4 h-4 text-blue-600 rounded focus:ring-blue-500" ${user.notificationPrefs?.inApp !== false ? 'checked' : ''}>
+                                        <div>
+                                            <div class="text-xs font-bold text-gray-800">In-App Notifications</div>
+                                            <div class="text-[10px] text-gray-400">Show alerts in the bell menu</div>
+                                        </div>
+                                    </label>
+                                </div>
+                            </div>
                         </form>
                     </div>
 
@@ -440,16 +516,27 @@ class UINavbar extends HTMLElement {
             saveBtn.disabled = true;
             saveBtn.innerHTML = '<i class="fa-solid fa-circle-notch fa-spin mr-2"></i> Saving...';
 
+            const prefEmail = (modal.querySelector('#prefEmail') as HTMLInputElement | null)?.checked ?? true;
+            const prefInApp = (modal.querySelector('#prefInApp') as HTMLInputElement | null)?.checked ?? true;
+
             try {
-                const res = await fetch('/api/auth/profile', {
-                    method: 'PATCH',
-                    headers: { 'Content-Type': 'application/json' },
-                    body: JSON.stringify(data)
-                });
-                if (res.ok) {
-                    (window as any).showToast('Profile updated successfully!');
+                const [res, prefRes] = await Promise.all([
+                    fetch('/api/auth/profile', {
+                        method: 'PATCH',
+                        headers: { 'Content-Type': 'application/json' },
+                        body: JSON.stringify(data)
+                    }),
+                    fetch('/api/notifications/preferences', {
+                        method: 'PATCH',
+                        headers: { 'Content-Type': 'application/json' },
+                        body: JSON.stringify({ email: prefEmail, inApp: prefInApp })
+                    })
+                ]);
+                if (res.ok && prefRes.ok) {
+                    (window as any).showToast('Profile and notification preferences updated!');
                     const updated = await res.json();
-                    this._userData = updated.user;
+                    const prefData = await prefRes.json();
+                    this._userData = { ...updated.user, notificationPrefs: prefData.preferences };
                     this.renderLinks(this._userData);
                     close();
                 } else {
@@ -465,17 +552,23 @@ class UINavbar extends HTMLElement {
     }
 
     private async loadNotifications() {
+        if (this._loadingNotifs) return;
+        this._loadingNotifs = true;
         try {
-            const res = await fetch('/api/notifications?status=unread');
+            const res = await fetch(`/api/notifications?status=${this._notifFilter}`);
             if (!res.ok) throw new Error('Failed to fetch notifications');
             const data = await res.json();
+            const notifications: any[] = data.notifications || [];
+            const unreadCount: number = typeof data.unreadCount === 'number'
+                ? data.unreadCount
+                : notifications.filter((n) => !n.readAt).length;
             
             const list = this.querySelector('#notificationList');
             const badge = this.querySelector('#notificationBadge');
             
             if (badge) {
-                if (data.notifications.length > 0) {
-                    badge.textContent = data.notifications.length.toString();
+                if (unreadCount > 0) {
+                    badge.textContent = unreadCount > 99 ? '99+' : unreadCount.toString();
                     badge.classList.remove('hidden');
                 } else {
                     badge.classList.add('hidden');
@@ -483,31 +576,55 @@ class UINavbar extends HTMLElement {
             }
 
             if (list) {
-                if (data.notifications.length === 0) {
-                    list.innerHTML = '<div class="text-center text-sm text-gray-500 py-4 italic">No new notifications</div>';
+                if (notifications.length === 0) {
+                    const emptyText = this._notifFilter === 'unread' ? 'No new notifications' : 'No notification history';
+                    list.innerHTML = `<div class="text-center text-sm text-gray-500 py-4 italic">${emptyText}</div>`;
                     return;
                 }
 
-                list.innerHTML = data.notifications.map((n: any) => `
-                    <div class="p-3 border-b border-gray-50 hover:bg-blue-50 cursor-pointer rounded-lg transition group" data-id="${n._id}">
-                        <div class="flex justify-between items-start mb-1">
-                            <h4 class="font-bold text-gray-800 text-sm">${n.title}</h4>
-                            <span class="text-[10px] text-gray-400 whitespace-nowrap ml-2">${new Date(n.createdAt).toLocaleTimeString([], {hour: '2-digit', minute:'2-digit'})}</span>
+                list.innerHTML = notifications.map((n: any) => {
+                    const isUnread = !n.readAt;
+                    return `
+                        <div class="p-3 border-b border-gray-50 ${isUnread ? 'bg-blue-50/40 hover:bg-blue-50' : 'hover:bg-gray-50 opacity-75'} cursor-pointer rounded-lg transition group relative" data-id="${escapeUiHtml(n._id)}" data-unread="${isUnread ? '1' : '0'}">
+                            <div class="flex justify-between items-start mb-1 pr-5">
+                                <h4 class="font-bold text-gray-800 text-sm flex items-center gap-1.5">
+                                    ${isUnread ? '<span class="w-1.5 h-1.5 rounded-full bg-blue-600 shrink-0"></span>' : ''}
+                                    <span>${escapeUiHtml(n.title)}</span>
+                                </h4>
+                                <span class="text-[10px] text-gray-400 whitespace-nowrap ml-2">${new Date(n.createdAt).toLocaleTimeString([], {hour: '2-digit', minute:'2-digit'})}</span>
+                            </div>
+                            <p class="text-xs text-gray-600 line-clamp-2">${escapeUiHtml(n.content)}</p>
+                            <button class="dismiss-notif-btn absolute top-2 right-2 text-gray-300 hover:text-red-500 opacity-0 group-hover:opacity-100 transition text-sm leading-none px-1" data-dismiss-id="${escapeUiHtml(n._id)}" title="Dismiss">&times;</button>
                         </div>
-                        <p class="text-xs text-gray-600 line-clamp-2">${n.content}</p>
-                    </div>
-                `).join('');
+                    `;
+                }).join('');
 
-                // Add click events to mark as read
+                // Mark as read on item click
                 list.querySelectorAll('[data-id]').forEach(el => {
                     el.addEventListener('click', async (e) => {
-                        e.stopPropagation(); // Prevent dropdown from closing immediately
+                        e.stopPropagation();
+                        if (el.getAttribute('data-unread') !== '1') return;
                         const id = el.getAttribute('data-id');
                         try {
                             const readRes = await fetch(`/api/notifications/${id}/read`, { method: 'PATCH' });
                             if (readRes.ok) {
-                                el.remove();
-                                this.loadNotifications(); // Refresh count
+                                document.dispatchEvent(new CustomEvent('notificationsUpdated'));
+                            }
+                        } catch (err) {
+                            console.error(err);
+                        }
+                    });
+                });
+
+                // Dismiss / archive on × button click
+                list.querySelectorAll('.dismiss-notif-btn').forEach(btn => {
+                    btn.addEventListener('click', async (e) => {
+                        e.stopPropagation();
+                        const id = btn.getAttribute('data-dismiss-id');
+                        try {
+                            const delRes = await fetch(`/api/notifications/${id}`, { method: 'DELETE' });
+                            if (delRes.ok) {
+                                document.dispatchEvent(new CustomEvent('notificationsUpdated'));
                             }
                         } catch (err) {
                             console.error(err);
@@ -517,12 +634,15 @@ class UINavbar extends HTMLElement {
             }
         } catch (error) {
             console.error(error);
+        } finally {
+            this._loadingNotifs = false;
         }
     }
 
     renderLinks(user: string | any): void {
         const role = typeof user === 'string' ? user : user.role;
         this._userData = typeof user === 'string' ? { role } : user;
+        this.loadNotifications();
 
         const navLinks = this.querySelector('#navLinks');
         const mobileNavLinks = this.querySelector('#mobileNavLinks');
@@ -811,8 +931,9 @@ export const initSocket = async (user: any) => {
 
     const io = (window as any).io;
     
-    // Configure socket with a timeout for connection
+    // Configure socket with credentials and timeout for connection
     socket = io({
+        withCredentials: true,
         reconnectionAttempts: 2,
         timeout: 3000,
         transports: ['websocket', 'polling']
@@ -909,8 +1030,8 @@ export const initSocket = async (user: any) => {
 
     // Unified Event Listeners (Same for Sockets and Polling)
     socket.on('notification', (data: any) => {
-        const title = data.title || 'Notification';
-        const content = data.content || data.message || '';
+        const title = escapeUiHtml(data.title || 'Notification');
+        const content = escapeUiHtml(data.content || data.message || '');
         showToast(`<strong>${title}</strong><br>${content}`, 'info');
         document.dispatchEvent(new CustomEvent('newNotification', { detail: data }));
     });
@@ -927,8 +1048,10 @@ const startPollingFallback = (user: any, updateStatus: Function) => {
     
     updateStatus('polling');
     console.log('[Sync] Polling engine started');
+    let tickCount = 0;
 
     const sync = async () => {
+        tickCount += 1;
         try {
             const res = await fetch(`/api/chat/sync?since=${lastSyncTimestamp}`);
             if (res.ok) {
@@ -941,10 +1064,15 @@ const startPollingFallback = (user: any, updateStatus: Function) => {
                         document.dispatchEvent(new CustomEvent('newMessage', { detail: msg }));
                         // Also trigger a toast if not on the messages page
                         if (!window.location.pathname.includes('messages.html')) {
-                            showToast(`New message from ${msg.sender.name}`, 'info');
+                            showToast(`New message from ${escapeUiHtml(msg.sender?.name || 'Someone')}`, 'info');
                         }
                     });
                 }
+            }
+
+            // Refresh notification badges & dashboard feeds every ~30s on serverless polling mode
+            if (tickCount % 6 === 0) {
+                document.dispatchEvent(new CustomEvent('notificationsUpdated'));
             }
         } catch (err) {
             console.error('[Sync] Polling error:', err);

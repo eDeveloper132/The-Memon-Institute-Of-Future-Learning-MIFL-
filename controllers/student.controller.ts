@@ -11,8 +11,14 @@ import { Quiz, QuizAttempt } from '../schemas/models/quiz.model.js';
 import { Message } from '../schemas/models/message.model.js';
 import { Notice } from '../schemas/models/notice.model.js';
 import { NotificationService } from '../services/notification.service.js';
+import { getPortalBaseUrl } from '../services/mail.service.js';
 import mongoose from 'mongoose';
 import chalk from 'chalk';
+
+function getRequestBaseUrl(req: any): string {
+    const protocol = String(req.headers?.['x-forwarded-proto'] || req.protocol || 'https');
+    return getPortalBaseUrl(req.get?.('host'), protocol);
+}
 
 /**
  * STUDENT - PROFILE MANAGEMENT
@@ -57,25 +63,93 @@ export const enrollCourse = async (req: any, res: Response) => {
         course.enrolledStudents.push(req.user.id);
         await course.save();
 
-        // Notify Admins of new enrollment
-        setImmediate(async () => {
-            try {
-                const admins = await User.find({ role: 'admin' }).select('_id');
-                const student: any = await User.findById(req.user.id).select('name');
-                for (const admin of admins) {
-                    await NotificationService.send({
-                        recipient: admin._id,
-                        type: 'SYSTEM',
-                        title: 'New Course Enrollment',
-                        content: `Student ${student?.name || 'Unknown'} has enrolled in ${course.title}.`,
-                        data: { courseId: course._id, studentId: req.user.id },
-                        priority: 'medium'
-                    });
-                }
-            } catch (err) {
-                console.error('[Student Controller] Enrollment notification error:', err);
+        // Vercel-safe awaited notifications to Admins, Teacher, Student, and Linked Parent
+        try {
+            const student = await User.findById(req.user.id).select('name parent');
+            const studentName = student?.name || 'A student';
+            const baseUrl = getRequestBaseUrl(req);
+
+            const tasks: Promise<unknown>[] = [
+                NotificationService.notifyAdmins({
+                    type: 'ENROLLMENT',
+                    title: `New Course Enrollment: ${course.title}`,
+                    content: `${studentName} has enrolled in "${course.title}".`,
+                    data: {
+                        template: 'enrollment',
+                        status: 'Enrolled',
+                        targetType: 'Course',
+                        targetName: course.title,
+                        applicantName: studentName,
+                        isAdminAlert: true,
+                        courseId: course._id,
+                        studentId: req.user.id,
+                        baseUrl,
+                    },
+                    priority: 'medium',
+                    baseUrl,
+                }),
+                NotificationService.send({
+                    recipient: req.user.id,
+                    type: 'ENROLLMENT',
+                    title: `Enrollment Confirmed: ${course.title}`,
+                    content: `You are now enrolled in "${course.title}".`,
+                    data: {
+                        template: 'enrollment',
+                        status: 'Approved',
+                        targetType: 'Course',
+                        targetName: course.title,
+                        baseUrl,
+                    },
+                    priority: 'medium',
+                }),
+            ];
+
+            if (course.teacher) {
+                tasks.push(
+                    NotificationService.send({
+                        recipient: course.teacher as any,
+                        type: 'ENROLLMENT',
+                        title: `New Student Enrolled: ${studentName}`,
+                        content: `${studentName} has enrolled in your course "${course.title}".`,
+                        data: {
+                            template: 'enrollment',
+                            status: 'Approved',
+                            targetType: 'Course',
+                            targetName: course.title,
+                            applicantName: studentName,
+                            isTeacher: true,
+                            baseUrl,
+                        },
+                        priority: 'medium',
+                    })
+                );
             }
-        });
+
+            if (student?.parent) {
+                tasks.push(
+                    NotificationService.send({
+                        recipient: student.parent as any,
+                        type: 'ENROLLMENT',
+                        title: `Child Enrolled in Course: ${course.title}`,
+                        content: `${studentName} has enrolled in the course "${course.title}".`,
+                        data: {
+                            template: 'enrollment',
+                            status: 'Approved',
+                            targetType: 'Course',
+                            targetName: course.title,
+                            applicantName: studentName,
+                            isParent: true,
+                            baseUrl,
+                        },
+                        priority: 'medium',
+                    })
+                );
+            }
+
+            await Promise.allSettled(tasks);
+        } catch (err) {
+            console.error('[Student Controller] Enrollment notification error:', err);
+        }
 
         res.status(200).json({ message: 'Enrolled successfully' });
     } catch (error) {
@@ -151,17 +225,48 @@ export const submitAssignment = async (req: any, res: Response) => {
             { upsert: true, new: true }
         );
 
-        // Notify the teacher via NotificationService
-        const assignment = await Assignment.findById(assignmentId);
+        // Notify teacher AND send submission receipt to student
+        const [assignment, studentDoc] = await Promise.all([
+            Assignment.findById(assignmentId).populate('course', 'title'),
+            User.findById(req.user.id).select('name'),
+        ]);
         if (assignment) {
-            await NotificationService.send({
-                recipient: new mongoose.Types.ObjectId(assignment.teacher) as any,
-                type: 'ACADEMIC',
-                title: 'New Assignment Submission',
-                content: `A student has updated/submitted an assignment: ${assignment.title}`,
-                data: { assignmentId: assignment._id, submissionId: submission._id, studentId: req.user.id },
-                priority: 'medium'
-            });
+            const baseUrl = getRequestBaseUrl(req);
+            const courseTitle = (assignment.course as any)?.title;
+            const studentName = studentDoc?.name || 'A student';
+
+            await Promise.allSettled([
+                NotificationService.send({
+                    recipient: new mongoose.Types.ObjectId(assignment.teacher) as any,
+                    type: 'ACADEMIC',
+                    title: `New Assignment Submission: ${assignment.title}`,
+                    content: `${studentName} submitted the assignment "${assignment.title}".`,
+                    data: {
+                        title: assignment.title,
+                        course: courseTitle,
+                        studentName,
+                        assignmentId: assignment._id,
+                        submissionId: submission._id,
+                        studentId: req.user.id,
+                        baseUrl,
+                    },
+                    priority: 'medium'
+                }),
+                NotificationService.send({
+                    recipient: req.user.id,
+                    type: 'ACADEMIC',
+                    title: `Assignment Submitted: ${assignment.title}`,
+                    content: `Your submission for "${assignment.title}" has been received.`,
+                    data: {
+                        title: assignment.title,
+                        course: courseTitle,
+                        assignmentId: assignment._id,
+                        submissionId: submission._id,
+                        baseUrl,
+                    },
+                    priority: 'low',
+                }),
+            ]);
         }
 
         res.status(201).json({ message: 'Assignment submitted', submission });
@@ -247,6 +352,89 @@ export const attemptQuiz = async (req: any, res: Response) => {
             answers: answers || [],
             score
         });
+
+        // Notify Student, Linked Parent, and Quiz Teacher with quiz result
+        try {
+            const maxScore = Array.isArray(quiz.questions)
+                ? quiz.questions.reduce((sum: number, q: any) => sum + (q.points || 1), 0)
+                : 0;
+            const percentage = maxScore > 0 ? Math.round((score / maxScore) * 100) : undefined;
+            const [studentDoc, courseDoc] = await Promise.all([
+                User.findById(req.user.id).select('name parent'),
+                quiz.course ? Course.findById(quiz.course).select('title') : Promise.resolve(null),
+            ]);
+            const studentName = studentDoc?.name || 'Student';
+            const courseTitle = courseDoc?.title;
+            const baseUrl = getRequestBaseUrl(req);
+
+            const tasks: Promise<unknown>[] = [
+                NotificationService.send({
+                    recipient: req.user.id,
+                    type: 'ACADEMIC',
+                    title: `Quiz Result: ${quiz.title}`,
+                    content: `You completed "${quiz.title}" and scored ${score}${maxScore ? ` / ${maxScore}` : ''}.`,
+                    data: {
+                        template: 'grade',
+                        category: 'Quiz',
+                        title: quiz.title,
+                        course: courseTitle,
+                        score,
+                        maxScore: maxScore || undefined,
+                        percentage,
+                        isParent: false,
+                        baseUrl,
+                    },
+                    priority: 'medium',
+                }),
+            ];
+
+            if (studentDoc?.parent) {
+                tasks.push(
+                    NotificationService.send({
+                        recipient: studentDoc.parent as any,
+                        type: 'ACADEMIC',
+                        title: `Child Quiz Result: ${studentName} — ${quiz.title}`,
+                        content: `${studentName} completed "${quiz.title}" with a score of ${score}${maxScore ? ` / ${maxScore}` : ''}.`,
+                        data: {
+                            template: 'grade',
+                            category: 'Quiz',
+                            title: quiz.title,
+                            course: courseTitle,
+                            score,
+                            maxScore: maxScore || undefined,
+                            percentage,
+                            studentName,
+                            isParent: true,
+                            baseUrl,
+                        },
+                        priority: 'medium',
+                    })
+                );
+            }
+
+            if (quiz.teacher) {
+                tasks.push(
+                    NotificationService.send({
+                        recipient: quiz.teacher as any,
+                        type: 'ACADEMIC',
+                        title: `Quiz Completed: ${quiz.title}`,
+                        content: `${studentName} completed "${quiz.title}" and scored ${score}${maxScore ? ` / ${maxScore}` : ''}.`,
+                        data: {
+                            title: quiz.title,
+                            course: courseTitle,
+                            studentName,
+                            description: `${studentName} scored ${score}${maxScore ? ` / ${maxScore}` : ''}${percentage !== undefined ? ` (${percentage}%)` : ''}.`,
+                            baseUrl,
+                        },
+                        priority: 'low',
+                    })
+                );
+            }
+
+            await Promise.allSettled(tasks);
+        } catch (notifyErr) {
+            console.error('[Student Controller] attemptQuiz notification error:', notifyErr);
+        }
 
         res.status(201).json({ message: 'Quiz attempt recorded', attempt });
     } catch (error) {
@@ -358,8 +546,24 @@ export const sendStudentMessage = async (req: any, res: Response) => {
             content
         });
 
-        req.io.to(receiver).emit('receiveMessage', newMessage);
-        req.io.to(sender).emit('messageSent', newMessage);
+        req.io?.to(receiver).emit('receiveMessage', newMessage);
+        req.io?.to(sender).emit('messageSent', newMessage);
+
+        try {
+            const isOnline = (req.io?.sockets.adapter.rooms.get(receiver)?.size ?? 0) > 0;
+            if (!isOnline && content) {
+                const senderUser = await User.findById(sender).select('name');
+                await NotificationService.sendThrottledMessageAlert({
+                    senderId: String(sender),
+                    senderName: senderUser?.name || 'Student',
+                    recipientId: String(receiver),
+                    content: String(content),
+                    baseUrl: getRequestBaseUrl(req),
+                });
+            }
+        } catch (notifyErr) {
+            console.error('[Student Controller] sendStudentMessage notification error:', notifyErr);
+        }
 
         res.status(201).json({ message: 'Message sent successfully', newMessage });
     } catch (error) {

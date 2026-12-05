@@ -4,6 +4,7 @@ import { Course } from '../schemas/models/course.model.js';
 import { User } from '../schemas/models/user.model.js';
 import { EnrollmentRequest } from '../schemas/models/enrollmentRequest.model.js';
 import { NotificationService } from '../services/notification.service.js';
+import { getPortalBaseUrl } from '../services/mail.service.js';
 import chalk from 'chalk';
 
 /**
@@ -104,13 +105,68 @@ export const applyForEnrollment = async (req: any, res: Response) => {
             feeAtTimeOfApplication: (target as any).enrollmentFee || 0
         });
 
-        // Notify admins via NotificationService broadcast
-        await NotificationService.broadcast({
-            type: 'ENROLLMENT_REQUEST',
-            title: 'New Enrollment Request',
-            content: `New enrollment request for ${targetType}: ${(target as any).name || (target as any).title}`,
-            data: { requestId: request._id, studentId }
-        });
+        const targetName = (target as any).name || (target as any).title || targetType;
+        const protocol = String(req.headers['x-forwarded-proto'] || req.protocol);
+        const baseUrl = getPortalBaseUrl(req.get('host'), protocol);
+
+        // Notify Admins, Applicant, and Linked Parent reliably (persisted + scoped socket + email)
+        const notifyTasks: Promise<unknown>[] = [
+            NotificationService.notifyAdmins({
+                type: 'ENROLLMENT',
+                title: `New Enrollment Request: ${targetName}`,
+                content: `${student?.name || 'A student'} applied to enroll in ${targetType} "${targetName}".`,
+                data: {
+                    template: 'enrollment',
+                    status: 'Pending Review',
+                    targetName,
+                    targetType,
+                    applicantName: student?.name || 'Student',
+                    requestId: request._id,
+                    isAdminAlert: true,
+                    baseUrl,
+                },
+                priority: 'high',
+                baseUrl,
+            }),
+            NotificationService.send({
+                recipient: student?._id as any,
+                type: 'ENROLLMENT',
+                title: `Enrollment Application Received: ${targetName}`,
+                content: `Your enrollment application for ${targetType} "${targetName}" has been submitted and is pending administrator review.`,
+                data: {
+                    template: 'enrollment',
+                    status: 'Pending Review',
+                    targetName,
+                    targetType,
+                    requestId: request._id,
+                    baseUrl,
+                },
+                priority: 'medium',
+            }),
+        ];
+
+        if (student?.parent) {
+            notifyTasks.push(
+                NotificationService.send({
+                    recipient: student.parent as any,
+                    type: 'ENROLLMENT',
+                    title: `Child Enrollment Application: ${targetName}`,
+                    content: `${student.name} submitted an enrollment application for ${targetType} "${targetName}".`,
+                    data: {
+                        template: 'enrollment',
+                        status: 'Pending Review',
+                        targetName,
+                        targetType,
+                        applicantName: student.name,
+                        isParent: true,
+                        baseUrl,
+                    },
+                    priority: 'medium',
+                })
+            );
+        }
+
+        await Promise.allSettled(notifyTasks);
 
         res.status(201).json({ message: 'Application submitted successfully', request });
     } catch (error) {
@@ -132,6 +188,53 @@ export const cancelEnrollmentRequest = async (req: any, res: Response) => {
 
         request.status = 'cancelled';
         await request.save();
+
+        try {
+            const [student, targetDoc] = await Promise.all([
+                User.findById(studentId).select('name parent'),
+                request.targetType === 'Class'
+                    ? Class.findById(request.targetId).select('name')
+                    : Course.findById(request.targetId).select('title'),
+            ]);
+            const targetName = (targetDoc as any)?.name || (targetDoc as any)?.title || request.targetType;
+            const protocol = String(req.headers['x-forwarded-proto'] || req.protocol);
+            const baseUrl = getPortalBaseUrl(req.get('host'), protocol);
+
+            await Promise.allSettled([
+                NotificationService.notifyAdmins({
+                    type: 'ENROLLMENT',
+                    title: `Enrollment Request Cancelled: ${targetName}`,
+                    content: `${student?.name || 'A student'} cancelled their pending enrollment request for ${request.targetType} "${targetName}".`,
+                    data: {
+                        template: 'enrollment',
+                        status: 'Cancelled',
+                        targetName,
+                        targetType: request.targetType,
+                        applicantName: student?.name || 'Student',
+                        isAdminAlert: true,
+                        baseUrl,
+                    },
+                    priority: 'low',
+                    baseUrl,
+                }),
+                NotificationService.send({
+                    recipient: studentId,
+                    type: 'ENROLLMENT',
+                    title: `Enrollment Application Cancelled: ${targetName}`,
+                    content: `Your pending enrollment application for ${request.targetType} "${targetName}" has been cancelled.`,
+                    data: {
+                        template: 'enrollment',
+                        status: 'Cancelled',
+                        targetName,
+                        targetType: request.targetType,
+                        baseUrl,
+                    },
+                    priority: 'low',
+                }),
+            ]);
+        } catch (notifyErr) {
+            console.error(chalk.red('[Enrollment Controller] cancel notification error:'), notifyErr);
+        }
 
         res.status(200).json({ message: 'Application cancelled successfully' });
     } catch (error) {

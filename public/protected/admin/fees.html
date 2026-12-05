@@ -19,8 +19,8 @@
                 <p class="text-gray-500 mt-2">Track pending student fees and record payments.</p>
             </div>
             <div class="flex gap-4">
-                <button class="bg-red-50 text-red-600 px-6 py-2 rounded-lg font-bold hover:bg-red-100 transition">
-                    Send Overdue Alerts
+                <button id="sendOverdueAlertsBtn" class="bg-red-50 text-red-600 px-6 py-2 rounded-lg font-bold hover:bg-red-100 transition">
+                    <i class="fa-solid fa-envelope mr-2"></i>Send Overdue Alerts
                 </button>
             </div>
         </div>
@@ -93,11 +93,65 @@
                         </span>
                     </td>
                     <td class="px-6 py-4 text-right">
-                        <button class="bg-green-600 text-white px-3 py-1 rounded text-xs font-bold hover:bg-green-700 transition">Record Payment</button>
+                        <button data-fee-id="${f._id}" class="record-payment-btn bg-green-600 text-white px-3 py-1 rounded text-xs font-bold hover:bg-green-700 transition">Record Payment</button>
                     </td>
                 </tr>
             `).join('');
         }
+
+        // Wire Record Payment button (CSP-safe event delegation)
+        tableBody.addEventListener('click', async (e) => {
+            const btn = e.target.closest('.record-payment-btn');
+            if (!btn) return;
+
+            const feeId = btn.getAttribute('data-fee-id');
+            if (!feeId || !confirm('Mark this fee voucher as PAID and email a payment receipt to the student and parent?')) return;
+
+            const originalText = btn.textContent;
+            btn.disabled = true;
+            btn.textContent = 'Recording...';
+
+            try {
+                const res = await fetch(`/api/admin/fees/${feeId}/pay`, {
+                    method: 'PATCH',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ paymentMethod: 'cash' })
+                });
+                const data = await res.json();
+                if (!res.ok) throw new Error(data.message || 'Failed to record payment');
+                showToast('Payment recorded and receipt emailed!');
+                fetchFees();
+            } catch (err) {
+                showToast(err.message || 'Failed to record payment', 'error');
+                btn.disabled = false;
+                btn.textContent = originalText;
+            }
+        });
+
+        // Wire Send Overdue Alerts button
+        const overdueBtn = document.getElementById('sendOverdueAlertsBtn');
+        overdueBtn?.addEventListener('click', async () => {
+            if (!confirm('Send overdue fee reminder emails to all students and parents with overdue vouchers?')) return;
+
+            const originalHtml = overdueBtn.innerHTML;
+            overdueBtn.disabled = true;
+            overdueBtn.innerHTML = '<i class="fa-solid fa-circle-notch fa-spin mr-2"></i>Sending...';
+
+            try {
+                const res = await fetch('/api/admin/fees/overdue-alerts', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' }
+                });
+                const data = await res.json();
+                if (!res.ok) throw new Error(data.message || 'Failed to send alerts');
+                showToast(data.message || 'Overdue alerts sent!');
+            } catch (err) {
+                showToast(err.message || 'Failed to send overdue alerts', 'error');
+            } finally {
+                overdueBtn.disabled = false;
+                overdueBtn.innerHTML = originalHtml;
+            }
+        });
 
         async function init() {
             try {

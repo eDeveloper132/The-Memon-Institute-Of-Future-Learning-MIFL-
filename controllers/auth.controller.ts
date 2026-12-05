@@ -2,10 +2,11 @@ import type { Request, Response } from 'express';
 import { User } from '../schemas/models/user.model.js';
 import jwt from 'jsonwebtoken';
 import chalk from 'chalk';
-import { mailService } from '../services/mail.service.js';
+import { mailService, getPortalBaseUrl } from '../services/mail.service.js';
 import crypto from 'crypto';
 import { emailTemplates } from '../services/emailTemplates.js';
 import { sanityService } from '../services/sanity.service.js';
+import { NotificationService } from '../services/notification.service.js';
 
 /**
  * Generate JWT Token
@@ -58,13 +59,23 @@ export const signup = async (req: Request, res: Response) => {
 
         console.log(`[Auth] User created successfully: ${user._id}. Sending verification email.`);
         
-        const protocol = req.headers['x-forwarded-proto'] || req.protocol;
+        const protocol = String(req.headers['x-forwarded-proto'] || req.protocol);
+        const baseUrl = getPortalBaseUrl(req.get('host'), protocol);
         const verificationUrl = `${protocol}://${req.get('host')}/api/auth/verify-email/${verificationToken}`;
 
         await mailService.sendMail({
             to: user.email,
             subject: 'Verify Your Email - MIFL',
             html: emailTemplates.verification(user.name, verificationUrl),
+        });
+
+        await NotificationService.notifyAdmins({
+            type: 'SYSTEM',
+            title: 'New User Registration',
+            content: `${user.name} (${user.email}) registered as a ${user.role}.`,
+            data: { userId: user._id, role: user.role, email: user.email, baseUrl },
+            priority: 'medium',
+            baseUrl,
         });
 
         res.status(201).json({
@@ -199,7 +210,19 @@ export const verifyEmail = async (req: Request, res: Response) => {
         });
 
         console.log(`[Auth] Email verified for user: ${user._id}`);
-        
+
+        try {
+            const protocol = String(req.headers['x-forwarded-proto'] || req.protocol);
+            const baseUrl = getPortalBaseUrl(req.get('host'), protocol);
+            await mailService.sendMail({
+                to: user.email,
+                subject: 'Welcome to MIFL Portal — Account Verified',
+                html: emailTemplates.welcome(user.name, user.role, baseUrl),
+            });
+        } catch (mailErr) {
+            console.error(chalk.red('[Auth] Welcome email failed after verification:'), mailErr);
+        }
+
         // Redirect to login page with success message
         res.redirect('/api/auth/login?verified=true');
     } catch (error) {
@@ -297,6 +320,19 @@ export const resetPassword = async (req: Request, res: Response) => {
 
         user.password = password;
         await user.save();
+
+        try {
+            const protocol = String(req.headers['x-forwarded-proto'] || req.protocol);
+            const baseUrl = getPortalBaseUrl(req.get('host'), protocol);
+            await mailService.sendMail({
+                to: user.email,
+                subject: 'Your MIFL Password Was Changed',
+                html: emailTemplates.passwordChanged(user.name, baseUrl),
+            });
+        } catch (mailErr) {
+            console.error(chalk.red('[Auth] Password changed confirmation email failed:'), mailErr);
+        }
+
         res.status(200).json({ message: 'Password has been reset successfully' });
     } catch (error: any) {
         console.error(chalk.red('Reset Password error:'), error.message);
@@ -447,16 +483,39 @@ export const confirmEmailChange = async (req: Request, res: Response) => {
             return res.status(400).send('<h1>Email change no longer valid</h1>');
         }
 
+        const oldEmail = user.email;
+        const newEmail = user.pendingEmail;
+
         // Use findByIdAndUpdate to avoid validation issues with unselected fields
         await User.findByIdAndUpdate(user._id, {
             $set: { 
-                email: user.pendingEmail,
+                email: newEmail,
                 isEmailVerified: true 
             },
             $unset: { pendingEmail: 1 }
         });
 
-        console.log(`[Auth] Email updated for user: ${user._id} to ${user.pendingEmail}`);
+        console.log(`[Auth] Email updated for user: ${user._id} to ${newEmail}`);
+
+        try {
+            const protocol = String(req.headers['x-forwarded-proto'] || req.protocol);
+            const baseUrl = getPortalBaseUrl(req.get('host'), protocol);
+            await Promise.allSettled([
+                mailService.sendMail({
+                    to: oldEmail,
+                    subject: 'Security Alert: Your MIFL Email Address Was Changed',
+                    html: emailTemplates.emailChanged(user.name, newEmail, true, baseUrl),
+                }),
+                mailService.sendMail({
+                    to: newEmail,
+                    subject: 'Email Address Updated — MIFL Portal',
+                    html: emailTemplates.emailChanged(user.name, newEmail, false, baseUrl),
+                }),
+            ]);
+        } catch (mailErr) {
+            console.error(chalk.red('[Auth] Email change confirmation alert failed:'), mailErr);
+        }
+
         res.redirect('/api/auth/success?type=email_updated');
     } catch (error) {
         console.error(chalk.red('Confirm Email Change error:'), error);

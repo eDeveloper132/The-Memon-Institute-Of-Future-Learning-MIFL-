@@ -3,7 +3,7 @@ import {
     getAllUsers, createUser, updateUser, deleteUser,
     crudClasses, crudCourses, crudNotices, crudDepartments,
     getSystemAttendance, manualRecordAttendance, updateAttendance, getPendingFees, getAdminStats,
-    generateFeeVoucher, updateClassBatches, updateCourseBatches,
+    generateFeeVoucher, recordFeePayment, sendOverdueFeeAlerts, updateClassBatches, updateCourseBatches,
     linkParentToStudents,
     toggleCurriculumLock,
     getStudentOversightData, getTeacherOversightData, getParentOversightData,
@@ -99,5 +99,7 @@ router.patch('/courses/:id/fee', updateCourseFee);
  */
 router.get('/fees', getPendingFees);
 router.post('/fees/generate', generateFeeVoucher);
+router.patch('/fees/:id/pay', recordFeePayment);
+router.post('/fees/overdue-alerts', sendOverdueFeeAlerts);
 
 export default router;

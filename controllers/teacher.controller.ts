@@ -11,9 +11,68 @@ import { ActivityTime } from '../schemas/models/activityTime.model.js';
 import { Message } from '../schemas/models/message.model.js';
 import { Notice } from '../schemas/models/notice.model.js';
 import { NotificationService } from '../services/notification.service.js';
+import { getPortalBaseUrl } from '../services/mail.service.js';
 import { sanityService } from '../services/sanity.service.js';
 import mongoose from 'mongoose';
 import chalk from 'chalk';
+
+function getRequestBaseUrl(req: any): string {
+    const protocol = String(req.headers?.['x-forwarded-proto'] || req.protocol || 'https');
+    return getPortalBaseUrl(req.get?.('host'), protocol);
+}
+
+async function resolveTargetStudents(params: {
+    classId?: string;
+    courseId?: string;
+    batch?: string;
+}): Promise<{ studentIds: string[]; className?: string; courseTitle?: string }> {
+    const ids = new Set<string>();
+    let className: string | undefined;
+    let courseTitle: string | undefined;
+
+    if (params.classId) {
+        const cls: any = await Class.findById(params.classId).select('name students batches');
+        if (cls) {
+            className = cls.name;
+            if (params.batch && Array.isArray(cls.batches)) {
+                const matchedBatch = cls.batches.find((b: any) => b.name === params.batch || String(b._id) === String(params.batch));
+                if (matchedBatch?.students) {
+                    matchedBatch.students.forEach((sid: any) => ids.add(String(sid)));
+                }
+            }
+            if (ids.size === 0) {
+                cls.students?.forEach((sid: any) => ids.add(String(sid)));
+                cls.batches?.forEach((b: any) => b.students?.forEach((sid: any) => ids.add(String(sid))));
+            }
+        }
+    }
+
+    if (params.courseId) {
+        const courseDoc: any = await Course.findById(params.courseId).select('title enrolledStudents batches');
+        if (courseDoc) {
+            courseTitle = courseDoc.title;
+            if (!params.classId) {
+                if (params.batch && Array.isArray(courseDoc.batches)) {
+                    const matchedBatch = courseDoc.batches.find((b: any) => b.name === params.batch || String(b._id) === String(params.batch));
+                    if (matchedBatch?.students) {
+                        matchedBatch.students.forEach((sid: any) => ids.add(String(sid)));
+                    }
+                }
+                if (ids.size === 0) {
+                    courseDoc.enrolledStudents?.forEach((sid: any) => ids.add(String(sid)));
+                    courseDoc.batches?.forEach((b: any) => b.students?.forEach((sid: any) => ids.add(String(sid))));
+                }
+            }
+        }
+    }
+
+    const result: { studentIds: string[]; className?: string; courseTitle?: string } = {
+        studentIds: Array.from(ids),
+    };
+    if (className) result.className = className;
+    if (courseTitle) result.courseTitle = courseTitle;
+    return result;
+}
 
 /**
  * Teacher Dashboard Stats
@@ -446,14 +505,88 @@ export const markAttendance = async (req: any, res: Response) => {
 
         await Attendance.bulkWrite(operations);
 
-        // Notify relevant room via NotificationService broadcast
-        const room = classId ? `class:${classId}` : `course:${courseId}`;
-        await NotificationService.broadcast({
-            type: 'ACADEMIC',
-            title: 'Attendance Recorded',
-            content: `Attendance for ${dateObj.toLocaleDateString()} has been recorded.`,
-            data: { id: classId || courseId }
-        });
+        // Notify relevant class/course room only (never global io.emit)
+        const room = classId ? `class:${classId}` : courseId ? `course:${courseId}` : undefined;
+        if (room) {
+            await NotificationService.broadcast({
+                type: 'ACADEMIC',
+                title: 'Attendance Recorded',
+                content: `Attendance for ${dateObj.toLocaleDateString()} has been recorded.`,
+                data: { id: classId || courseId },
+                room,
+            });
+        }
+
+        // Notify absent or late students AND their linked parents (Vercel-safe awaited)
+        try {
+            const flagged = (attendanceData || []).filter(
+                (item: any) => item.status === 'absent' || item.status === 'late'
+            );
+            if (flagged.length > 0) {
+                const flaggedIds = flagged.map((item: any) => item.studentId);
+                const [students, classDoc, courseDoc] = await Promise.all([
+                    User.find({ _id: { $in: flaggedIds } }).select('_id name parent'),
+                    classId ? Class.findById(classId).select('name') : Promise.resolve(null),
+                    courseId ? Course.findById(courseId).select('title') : Promise.resolve(null),
+                ]);
+
+                const studentMap = new Map(students.map((s) => [String(s._id), s]));
+                const courseOrClass = (classDoc as any)?.name || (courseDoc as any)?.title;
+                const baseUrl = getRequestBaseUrl(req);
+                const dateIso = dateObj.toISOString();
+                const tasks: Promise<unknown>[] = [];
+
+                for (const item of flagged) {
+                    const student = studentMap.get(String(item.studentId));
+                    if (!student) continue;
+                    const statusLabel = item.status === 'late' ? 'Late' : 'Absent';
+
+                    tasks.push(
+                        NotificationService.send({
+                            recipient: student._id as any,
+                            type: 'ACADEMIC',
+                            title: `Attendance Alert: Marked ${statusLabel}`,
+                            content: `You were marked ${statusLabel.toLowerCase()} on ${dateObj.toLocaleDateString()}${courseOrClass ? ` (${courseOrClass})` : ''}.`,
+                            data: {
+                                template: 'attendance',
+                                status: item.status,
+                                studentName: student.name,
+                                date: dateIso,
+                                courseOrClass,
+                                isParent: false,
+                                baseUrl,
+                            },
+                            priority: item.status === 'absent' ? 'high' : 'medium',
+                        })
+                    );
+
+                    if (student.parent) {
+                        tasks.push(
+                            NotificationService.send({
+                                recipient: student.parent as any,
+                                type: 'ACADEMIC',
+                                title: `Child Attendance Alert: ${student.name} (${statusLabel})`,
+                                content: `Your child ${student.name} was marked ${statusLabel.toLowerCase()} on ${dateObj.toLocaleDateString()}${courseOrClass ? ` (${courseOrClass})` : ''}.`,
+                                data: {
+                                    template: 'attendance',
+                                    status: item.status,
+                                    childName: student.name,
+                                    date: dateIso,
+                                    courseOrClass,
+                                    isParent: true,
+                                    baseUrl,
+                                },
+                                priority: item.status === 'absent' ? 'high' : 'medium',
+                            })
+                        );
+                    }
+                }
+
+                await Promise.allSettled(tasks);
+            }
+        } catch (notifyErr) {
+            console.error('[Teacher Controller] markAttendance notification error:', notifyErr);
+        }
 
         res.status(200).json({ message: 'Attendance recorded successfully' });
     } catch (error: any) {
@@ -479,36 +612,33 @@ export const createAssignment = async (req: any, res: Response) => {
             maxPoints
         });
 
-        // Broadcast to relevant group via NotificationService
-        await NotificationService.broadcast({
-            type: 'ACADEMIC',
-            title: 'New Assignment Posted',
-            content: `A new assignment "${assignment.title}" has been posted.`,
-            data: { assignmentId: assignment._id, batchId: batch || null, classId }
-        });
-
-        // Background email sending to all students in the class
-        if (classId) {
-            setImmediate(async () => {
-                try {
-                    const targetClass = await Class.findById(classId).populate('students', '_id email name');
-                    const courseDoc = await Course.findById(course);
-                    if (targetClass && targetClass.students.length > 0) {
-                        for (const student of targetClass.students as any[]) {
-                            await NotificationService.send({
-                                recipient: student._id,
-                                type: 'ACADEMIC',
-                                title: 'New Assignment',
-                                content: `A new assignment "${assignment.title}" has been posted.`,
-                                data: { title: assignment.title, course: courseDoc?.title || 'Your Course', dueDate: assignment.dueDate },
-                                priority: 'medium'
-                            });
-                        }
-                    }
-                } catch (err) {
-                    console.error('[Teacher Controller] Background assignment notification error:', err);
-                }
-            });
+        // Vercel-safe targeted notification to class/batch/course students (persisted + personal socket + BCC email)
+        try {
+            const target = await resolveTargetStudents({ classId, courseId: course, batch });
+            if (target.studentIds.length > 0) {
+                const baseUrl = getRequestBaseUrl(req);
+                await NotificationService.sendToMany({
+                    recipientIds: target.studentIds,
+                    type: 'ACADEMIC',
+                    title: `New Assignment: ${assignment.title}`,
+                    content: `A new assignment "${assignment.title}" has been posted.`,
+                    data: {
+                        title: assignment.title,
+                        course: target.courseTitle,
+                        className: target.className,
+                        batch: batch || undefined,
+                        dueDate: assignment.dueDate,
+                        maxPoints: assignment.maxPoints,
+                        description: assignment.description,
+                        baseUrl,
+                    },
+                    priority: 'medium',
+                    deliveryMode: 'bcc',
+                    baseUrl,
+                });
+            }
+        } catch (err) {
+            console.error('[Teacher Controller] Assignment notification error:', err);
         }
 
         res.status(201).json({ message: 'Assignment created successfully', assignment });
@@ -605,15 +735,66 @@ export const gradeSubmission = async (req: any, res: Response) => {
 
         if (!submission) return res.status(404).json({ message: 'Submission not found' });
 
-        // Notify student via NotificationService
-        await NotificationService.send({
-            recipient: new mongoose.Types.ObjectId(submission.student) as any,
-            type: 'ACADEMIC',
-            title: 'Assignment Graded',
-            content: `Your submission for an assignment has been graded. Grade: ${grade}`,
-            data: { submissionId, grade },
-            priority: 'medium'
-        });
+        // Notify student & linked parent with full grade details
+        try {
+            const [assignmentDoc, studentDoc] = await Promise.all([
+                Assignment.findById(submission.assignment).populate('course', 'title'),
+                User.findById(submission.student).select('name parent'),
+            ]);
+            const assignmentTitle = assignmentDoc?.title || 'Assignment';
+            const courseTitle = (assignmentDoc?.course as any)?.title;
+            const baseUrl = getRequestBaseUrl(req);
+
+            const tasks: Promise<unknown>[] = [
+                NotificationService.send({
+                    recipient: new mongoose.Types.ObjectId(submission.student) as any,
+                    type: 'ACADEMIC',
+                    title: `Assignment Graded: ${assignmentTitle}`,
+                    content: `Your submission for "${assignmentTitle}" has been graded. Score: ${grade}${assignmentDoc?.maxPoints ? ` / ${assignmentDoc.maxPoints}` : ''}.`,
+                    data: {
+                        template: 'grade',
+                        category: 'Assignment',
+                        title: assignmentTitle,
+                        course: courseTitle,
+                        score: grade,
+                        maxScore: assignmentDoc?.maxPoints,
+                        feedback,
+                        submissionId,
+                        isParent: false,
+                        baseUrl,
+                    },
+                    priority: 'medium'
+                }),
+            ];
+
+            if (studentDoc?.parent) {
+                tasks.push(
+                    NotificationService.send({
+                        recipient: studentDoc.parent as any,
+                        type: 'ACADEMIC',
+                        title: `Child Assignment Graded: ${studentDoc.name}`,
+                        content: `${studentDoc.name}'s assignment "${assignmentTitle}" was graded: ${grade}${assignmentDoc?.maxPoints ? ` / ${assignmentDoc.maxPoints}` : ''}.`,
+                        data: {
+                            template: 'grade',
+                            category: 'Assignment',
+                            title: assignmentTitle,
+                            course: courseTitle,
+                            score: grade,
+                            maxScore: assignmentDoc?.maxPoints,
+                            feedback,
+                            studentName: studentDoc.name,
+                            isParent: true,
+                            baseUrl,
+                        },
+                        priority: 'medium',
+                    })
+                );
+            }
+
+            await Promise.allSettled(tasks);
+        } catch (notifyErr) {
+            console.error('[Teacher Controller] gradeSubmission notification error:', notifyErr);
+        }
 
         res.status(200).json({ message: 'Submission graded', submission });
     } catch (error) {
@@ -635,27 +816,34 @@ export const uploadMaterial = async (req: any, res: Response) => {
             teacher: req.user.id
         });
 
-        // Background email sending
-        if (req.body.class) {
-            setImmediate(async () => {
-                try {
-                    const targetClass = await Class.findById(req.body.class).populate('students', '_id email name');
-                    if (targetClass && targetClass.students.length > 0) {
-                        for (const student of targetClass.students as any[]) {
-                            await NotificationService.send({
-                                recipient: student._id,
-                                type: 'ACADEMIC',
-                                title: 'New Study Material',
-                                content: `New study material "${material.title}" has been uploaded for your class.`,
-                                data: { title: material.title, course: material.course ? (await Course.findById(material.course))?.title : 'Your Course' },
-                                priority: 'low'
-                            });
-                        }
-                    }
-                } catch (err) {
-                    console.error('[Teacher Controller] Background material notification error:', err);
-                }
+        // Vercel-safe BCC notification to targeted class/course students
+        try {
+            const target = await resolveTargetStudents({
+                classId: req.body.class,
+                courseId: req.body.course,
+                batch: req.body.batch,
             });
+            if (target.studentIds.length > 0) {
+                const baseUrl = getRequestBaseUrl(req);
+                await NotificationService.sendToMany({
+                    recipientIds: target.studentIds,
+                    type: 'ACADEMIC',
+                    title: `New Study Material: ${material.title}`,
+                    content: `New study material "${material.title}" has been uploaded.`,
+                    data: {
+                        title: material.title,
+                        course: target.courseTitle,
+                        className: target.className,
+                        description: material.description,
+                        baseUrl,
+                    },
+                    priority: 'low',
+                    deliveryMode: 'bcc',
+                    baseUrl,
+                });
+            }
+        } catch (err) {
+            console.error('[Teacher Controller] Material notification error:', err);
         }
 
         res.status(201).json({ message: 'Material uploaded', material });
@@ -715,27 +903,33 @@ export const createQuiz = async (req: any, res: Response) => {
             teacher: req.user.id
         });
 
-        // Background email sending
-        if (req.body.class) {
-            setImmediate(async () => {
-                try {
-                    const targetClass = await Class.findById(req.body.class).populate('students', '_id email name');
-                    if (targetClass && targetClass.students.length > 0) {
-                        for (const student of targetClass.students as any[]) {
-                            await NotificationService.send({
-                                recipient: student._id,
-                                type: 'ACADEMIC',
-                                title: 'New Quiz Available',
-                                content: `A new quiz "${quiz.title}" has been posted.`,
-                                data: { title: quiz.title, course: quiz.course ? (await Course.findById(quiz.course))?.title : 'Your Course' },
-                                priority: 'medium'
-                            });
-                        }
-                    }
-                } catch (err) {
-                    console.error('[Teacher Controller] Background quiz notification error:', err);
-                }
+        // Vercel-safe BCC notification to targeted course/class students
+        try {
+            const target = await resolveTargetStudents({
+                classId: req.body.class,
+                courseId: req.body.course,
+                batch: req.body.batch,
             });
+            if (target.studentIds.length > 0) {
+                const baseUrl = getRequestBaseUrl(req);
+                await NotificationService.sendToMany({
+                    recipientIds: target.studentIds,
+                    type: 'ACADEMIC',
+                    title: `New Quiz Available: ${quiz.title}`,
+                    content: `A new quiz "${quiz.title}" has been posted and is ready for you to attempt.`,
+                    data: {
+                        title: quiz.title,
+                        course: target.courseTitle,
+                        className: target.className,
+                        baseUrl,
+                    },
+                    priority: 'medium',
+                    deliveryMode: 'bcc',
+                    baseUrl,
+                });
+            }
+        } catch (err) {
+            console.error('[Teacher Controller] Quiz notification error:', err);
         }
 
         res.status(201).json({ message: 'Quiz created', quiz });
@@ -763,27 +957,58 @@ export const createExam = async (req: any, res: Response) => {
 
         const exam = await Exam.create(req.body);
 
-        // Background email sending for Exam Schedule
-        if (req.body.class) {
-            setImmediate(async () => {
-                try {
-                    const targetClass = await Class.findById(req.body.class).populate('students', '_id email name');
-                    if (targetClass && targetClass.students.length > 0) {
-                        for (const student of targetClass.students as any[]) {
-                            await NotificationService.send({
-                                recipient: student._id,
-                                type: 'ACADEMIC',
-                                title: 'Exam Scheduled',
-                                content: `A new exam "${exam.title}" has been scheduled for your class. Date: ${new Date(exam.date).toLocaleDateString()}`,
-                                data: { title: exam.title, course: course.title, dueDate: exam.date },
-                                priority: 'urgent'
-                            });
-                        }
-                    }
-                } catch (err) {
-                    console.error('[Teacher Controller] Background exam notification error:', err);
-                }
+        // Vercel-safe BCC notification for Exam Schedule to Students AND Linked Parents
+        try {
+            const target = await resolveTargetStudents({
+                classId: req.body.class,
+                courseId: req.body.course,
             });
+            if (target.studentIds.length > 0) {
+                const baseUrl = getRequestBaseUrl(req);
+                const parentLinks = await NotificationService.getStudentParentLinks(target.studentIds);
+                const parentIds = parentLinks.map((p) => p.parentId);
+
+                await Promise.allSettled([
+                    NotificationService.sendToMany({
+                        recipientIds: target.studentIds,
+                        type: 'ACADEMIC',
+                        title: `Exam Scheduled: ${exam.title}`,
+                        content: `An exam "${exam.title}" for ${course.title} has been scheduled on ${new Date(exam.date).toLocaleDateString()}.`,
+                        data: {
+                            title: exam.title,
+                            course: course.title,
+                            className: target.className,
+                            examDate: exam.date,
+                            maxPoints: (exam as any).totalMarks,
+                            baseUrl,
+                        },
+                        priority: 'urgent',
+                        deliveryMode: 'bcc',
+                        baseUrl,
+                    }),
+                    parentIds.length > 0
+                        ? NotificationService.sendToMany({
+                            recipientIds: parentIds,
+                            type: 'ACADEMIC',
+                            title: `Child Exam Scheduled: ${exam.title}`,
+                            content: `An upcoming exam "${exam.title}" (${course.title}) has been scheduled for ${new Date(exam.date).toLocaleDateString()}.`,
+                            data: {
+                                title: exam.title,
+                                course: course.title,
+                                className: target.className,
+                                examDate: exam.date,
+                                maxPoints: (exam as any).totalMarks,
+                                baseUrl,
+                            },
+                            priority: 'high',
+                            deliveryMode: 'bcc',
+                            baseUrl,
+                        })
+                        : Promise.resolve(),
+                ]);
+            }
+        } catch (err) {
+            console.error('[Teacher Controller] Exam notification error:', err);
         }
 
         res.status(201).json({ message: 'Exam created', exam });
@@ -811,15 +1036,68 @@ export const recordGrade = async (req: any, res: Response) => {
             { new: true, upsert: true, runValidators: true }
         );
 
-        // Notify student via NotificationService
-        await NotificationService.send({
-            recipient: new mongoose.Types.ObjectId(studentId) as any,
-            type: 'ACADEMIC',
-            title: 'Exam Graded',
-            content: `A new grade has been recorded for your exam: ${exam.title}. Marks: ${obtainedMarks}`,
-            data: { examId, gradeId: grade._id },
-            priority: 'medium'
-        });
+        // Notify student AND linked parent with full exam grade details
+        try {
+            const studentDoc = await User.findById(studentId).select('name parent');
+            const totalMarks = exam.totalMarks;
+            const percentage = totalMarks ? Math.round((Number(obtainedMarks) / Number(totalMarks)) * 100) : undefined;
+            const baseUrl = getRequestBaseUrl(req);
+
+            const tasks: Promise<unknown>[] = [
+                NotificationService.send({
+                    recipient: new mongoose.Types.ObjectId(studentId) as any,
+                    type: 'ACADEMIC',
+                    title: `Exam Result Published: ${exam.title}`,
+                    content: `Your grade for "${exam.title}" has been recorded: ${obtainedMarks}${totalMarks ? ` / ${totalMarks}` : ''}.`,
+                    data: {
+                        template: 'grade',
+                        category: 'Exam',
+                        title: exam.title,
+                        course: exam.course?.title,
+                        score: obtainedMarks,
+                        maxScore: totalMarks,
+                        percentage,
+                        grade: (grade as any)?.grade,
+                        feedback: remarks,
+                        examId,
+                        gradeId: grade._id,
+                        isParent: false,
+                        baseUrl,
+                    },
+                    priority: 'high'
+                }),
+            ];
+
+            if (studentDoc?.parent) {
+                tasks.push(
+                    NotificationService.send({
+                        recipient: studentDoc.parent as any,
+                        type: 'ACADEMIC',
+                        title: `Child Exam Result: ${studentDoc.name} — ${exam.title}`,
+                        content: `${studentDoc.name} scored ${obtainedMarks}${totalMarks ? ` / ${totalMarks}` : ''} in "${exam.title}".`,
+                        data: {
+                            template: 'grade',
+                            category: 'Exam',
+                            title: exam.title,
+                            course: exam.course?.title,
+                            score: obtainedMarks,
+                            maxScore: totalMarks,
+                            percentage,
+                            grade: (grade as any)?.grade,
+                            feedback: remarks,
+                            studentName: studentDoc.name,
+                            isParent: true,
+                            baseUrl,
+                        },
+                        priority: 'high',
+                    })
+                );
+            }
+
+            await Promise.allSettled(tasks);
+        } catch (notifyErr) {
+            console.error('[Teacher Controller] recordGrade notification error:', notifyErr);
+        }
 
         res.status(200).json({ message: 'Grade recorded', grade });
     } catch (error) {
@@ -901,7 +1179,7 @@ export const getTeacherNotices = async (req: any, res: Response) => {
 
 export const createNotice = async (req: any, res: Response) => {
     try {
-        const { title, content, audience, targetClass, type, expiryDate, isPinned } = req.body;
+        const { title, content, audience, targetClass, type, expiryDate, isPinned, sendEmail = true } = req.body;
         
         // Validation: Teacher can only target 'admins' or 'students'
         if (audience.includes('all') || audience.includes('parents') || audience.includes('teachers')) {
@@ -924,17 +1202,47 @@ export const createNotice = async (req: any, res: Response) => {
             isPinned: isPinned || false
         });
 
-        // Broadcast via NotificationService
-        await NotificationService.broadcast({
-            type: 'NEW_NOTICE',
-            title: notice.title,
-            content: notice.content,
-            data: { 
-                noticeType: notice.type,
-                id: notice._id,
-                targetClass
+        // Persist DB notifications, emit to targeted recipients' socket rooms & send BCC email (no cross-role leak)
+        try {
+            const teacherUser = await User.findById(req.user.id).select('name');
+            const recipientIds = new Set<string>();
+
+            if (notice.audience.includes('students') && targetClass) {
+                const target = await resolveTargetStudents({ classId: targetClass });
+                target.studentIds.forEach((sid) => recipientIds.add(sid));
             }
-        });
+            if (notice.audience.includes('admins')) {
+                const admins = await User.find({ role: 'admin', status: { $ne: 'suspended' } }).select('_id');
+                admins.forEach((a) => recipientIds.add(String(a._id)));
+            }
+            recipientIds.delete(String(req.user.id));
+
+            if (recipientIds.size > 0) {
+                const baseUrl = getRequestBaseUrl(req);
+                await NotificationService.sendToMany({
+                    recipientIds: Array.from(recipientIds),
+                    type: 'SYSTEM',
+                    title: notice.title,
+                    content: notice.content,
+                    data: {
+                        template: 'notice',
+                        title: notice.title,
+                        noticeContent: notice.content,
+                        category: notice.type || 'academic',
+                        priority: notice.isPinned ? 'high' : 'medium',
+                        authorName: teacherUser?.name || 'Teacher',
+                        noticeId: notice._id,
+                        baseUrl,
+                    },
+                    priority: notice.isPinned ? 'high' : 'medium',
+                    deliveryMode: 'bcc',
+                    skipEmail: sendEmail === false,
+                    baseUrl,
+                });
+            }
+        } catch (notifyErr) {
+            console.error('[Teacher Controller] Notice email delivery error:', notifyErr);
+        }
 
         res.status(201).json({ message: 'Notice created successfully', notice });
     } catch (error) {
@@ -1011,8 +1319,24 @@ export const sendTeacherMessage = async (req: any, res: Response) => {
             content
         });
 
-        req.io.to(receiver).emit('receiveMessage', newMessage);
-        req.io.to(sender).emit('messageSent', newMessage);
+        req.io?.to(receiver).emit('receiveMessage', newMessage);
+        req.io?.to(sender).emit('messageSent', newMessage);
+
+        try {
+            const isOnline = (req.io?.sockets.adapter.rooms.get(receiver)?.size ?? 0) > 0;
+            if (!isOnline && content) {
+                const senderUser = await User.findById(sender).select('name');
+                await NotificationService.sendThrottledMessageAlert({
+                    senderId: String(sender),
+                    senderName: senderUser?.name || 'Teacher',
+                    recipientId: String(receiver),
+                    content: String(content),
+                    baseUrl: getRequestBaseUrl(req),
+                });
+            }
+        } catch (notifyErr) {
+            console.error('[Teacher Controller] sendTeacherMessage notification error:', notifyErr);
+        }
 
         res.status(201).json({ message: 'Message sent successfully', newMessage });
     } catch (error) {
