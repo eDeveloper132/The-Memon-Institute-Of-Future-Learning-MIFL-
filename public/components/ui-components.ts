@@ -1010,11 +1010,21 @@ export const initSocket = async (user: any) => {
             socket.close();
             socket.connected = false;
 
-            // Override emit for this instance
+            // Override emit for this instance (Vercel serverless REST fallback)
             socket.emit = (event: string, data: any) => {
                 if (event === 'sendMessage') {
                     sendViaRest(data);
-                } else if (event !== 'typing' && event !== 'stopTyping' && event !== 'messagesRead') {
+                } else if (event === 'messagesRead') {
+                    fetch('/api/chat/messages/read', {
+                        method: 'PATCH',
+                        headers: { 'Content-Type': 'application/json' },
+                        body: JSON.stringify({
+                            messageIds: data?.messageIds,
+                            groupId: data?.groupId,
+                            partnerId: data?.partnerId,
+                        })
+                    }).catch((e) => console.error('[Sync Fallback] messagesRead error:', e));
+                } else if (event !== 'typing' && event !== 'stopTyping') {
                     console.log(`[Sync Fallback] Event "${event}" ignored.`);
                 }
             };

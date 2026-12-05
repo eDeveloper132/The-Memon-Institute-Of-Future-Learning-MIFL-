@@ -5,6 +5,7 @@ import { User } from './schemas/models/user.model.js';
 import { Class } from './schemas/models/class.model.js';
 import { ChatGroup } from './schemas/models/chatGroup.model.js';
 import { NotificationService } from './services/notification.service.js';
+import { canDirectMessage, validateAttachments } from './services/messaging.service.js';
 import chalk from 'chalk';
 
 let io: Server;
@@ -152,10 +153,16 @@ export const setupSocket = (httpServer: any) => {
             }
         });
 
-        // Handle sending a message (always enforce authenticated sender)
+        // Handle sending a message (always enforce authenticated sender, DM/group authorization, and safe attachments)
         socket.on('sendMessage', async (data) => {
             const { receiver, groupId, content, attachments } = data || {};
-            if (!content && (!Array.isArray(attachments) || attachments.length === 0)) return;
+            const trimmedContent = typeof content === 'string' ? content.trim() : '';
+            const validated = validateAttachments(attachments);
+            if (!validated.valid) {
+                console.warn(chalk.yellow(`[Socket] Blocked unsafe attachments from ${authUserId}: ${validated.error}`));
+                return;
+            }
+            if (!trimmedContent && validated.urls.length === 0) return;
 
             try {
                 if (groupId && authRole !== 'admin') {
@@ -164,30 +171,41 @@ export const setupSocket = (httpServer: any) => {
                         console.warn(chalk.yellow(`[Socket] Denied unauthorized group message by ${authUserId} to group:${groupId}`));
                         return;
                     }
+                } else if (receiver) {
+                    const allowed = await canDirectMessage(authUserId, authRole, String(receiver));
+                    if (!allowed) {
+                        console.warn(chalk.yellow(`[Socket] Denied unauthorized DM by ${authUserId} to ${receiver}`));
+                        return;
+                    }
+                } else {
+                    return;
                 }
 
-                const newMessage = await Message.create({
+                const created = await Message.create({
                     sender: authUserId,
                     receiver: receiver || undefined,
                     group: groupId || undefined,
-                    content,
-                    attachments: attachments || [],
+                    content: trimmedContent || 'Shared an attachment',
+                    attachments: validated.urls,
                 });
 
+                const newMessage = await Message.findById(created._id).populate('sender', 'name profilePicture role');
+                const outbound = newMessage || created;
+
                 if (groupId) {
-                    io.to(`group:${groupId}`).emit('receiveMessage', newMessage);
+                    io.to(`group:${groupId}`).emit('receiveMessage', outbound);
                 } else if (receiver) {
-                    io.to(String(receiver)).emit('receiveMessage', newMessage);
-                    io.to(authUserId).emit('messageSent', newMessage);
+                    io.to(String(receiver)).emit('receiveMessage', outbound);
+                    io.to(authUserId).emit('messageSent', outbound);
 
                     const isOnline = (io.sockets.adapter.rooms.get(String(receiver))?.size ?? 0) > 0;
-                    if (!isOnline && content) {
-                        const senderUser = await User.findById(authUserId).select('name');
+                    if (!isOnline) {
+                        const senderName = (newMessage?.sender as any)?.name || 'Someone';
                         await NotificationService.sendThrottledMessageAlert({
                             senderId: authUserId,
-                            senderName: senderUser?.name || 'Someone',
+                            senderName,
                             recipientId: String(receiver),
-                            content: String(content),
+                            content: trimmedContent || 'Shared an attachment',
                         });
                     }
                 }

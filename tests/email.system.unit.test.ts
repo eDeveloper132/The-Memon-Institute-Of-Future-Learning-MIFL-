@@ -82,6 +82,8 @@ const { getPortalBaseUrl } = await import('../services/mail.service.js');
 const { NotificationService } = await import('../services/notification.service.js');
 const notificationController = await import('../controllers/notification.controller.js');
 const { extractTokenFromCookie } = await import('../socket.js');
+const { extractSanityAssetId, sanitizeFilename, isSafeAssetUrl } = await import('../services/sanity.service.js');
+const { validateAttachments, isGroupMember } = await import('../services/messaging.service.js');
 
 describe('MIFL Email & Notification System (Isolated Mocked Unit Tests)', () => {
     const origEnv = { ...process.env };
@@ -314,5 +316,42 @@ describe('MIFL Email & Notification System (Isolated Mocked Unit Tests)', () => 
 
         expect(extractTokenFromCookie('theme=light; token=abc.def.ghi; path=/')).toBe('abc.def.ghi');
         expect(extractTokenFromCookie('theme=light')).toBeUndefined();
+    });
+
+    it('extracts Sanity asset IDs, sanitizes filenames, and validates safe attachment URLs', () => {
+        expect(
+            extractSanityAssetId('https://cdn.sanity.io/images/proj1/production/abc123-800x600.png')
+        ).toBe('image-abc123-800x600-png');
+        expect(
+            extractSanityAssetId('https://cdn.sanity.io/files/proj1/production/doc999.pdf')
+        ).toBe('file-doc999-pdf');
+        expect(extractSanityAssetId('https://evil.example.com/images/a/b/c.png')).toBeNull();
+
+        expect(sanitizeFilename('../my report?.pdf')).toBe('.._my_report_.pdf');
+
+        expect(isSafeAssetUrl('javascript:alert(1)')).toBe(false);
+        expect(isSafeAssetUrl('data:text/html,<script>alert(1)</script>')).toBe(false);
+        expect(isSafeAssetUrl('https://cdn.sanity.io/files/proj1/production/doc999.pdf')).toBe(true);
+
+        const bad = validateAttachments(['javascript:alert(1)']);
+        expect(bad.valid).toBe(false);
+
+        const tooMany = validateAttachments([
+            'https://cdn.sanity.io/files/p/d/1.pdf',
+            'https://cdn.sanity.io/files/p/d/2.pdf',
+            'https://cdn.sanity.io/files/p/d/3.pdf',
+            'https://cdn.sanity.io/files/p/d/4.pdf',
+            'https://cdn.sanity.io/files/p/d/5.pdf',
+            'https://cdn.sanity.io/files/p/d/6.pdf',
+        ]);
+        expect(tooMany.valid).toBe(false);
+
+        const ok = validateAttachments(['https://cdn.sanity.io/files/p/d/1.pdf']);
+        expect(ok.valid).toBe(true);
+        expect(ok.urls).toEqual(['https://cdn.sanity.io/files/p/d/1.pdf']);
+
+        expect(isGroupMember({ members: [{ toString: () => 'u1' }] }, 'u1', 'student')).toBe(true);
+        expect(isGroupMember({ members: [{ toString: () => 'u2' }] }, 'u1', 'student')).toBe(false);
+        expect(isGroupMember({ members: [] }, 'u1', 'admin')).toBe(true);
     });
 });

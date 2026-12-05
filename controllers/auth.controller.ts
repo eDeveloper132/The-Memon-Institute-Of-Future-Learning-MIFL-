@@ -361,14 +361,31 @@ export const updateProfile = async (req: any, res: Response) => {
         ];
         
         const updates: any = {};
+        const unsetFields: Record<string, 1> = {};
+        let oldAvatarToCleanup: string | undefined;
+
         Object.keys(req.body).forEach(key => {
             if (allowedUpdates.includes(key)) {
                 updates[key] = req.body[key];
             }
         });
 
-        const user = await User.findByIdAndUpdate(req.user.id, { $set: updates }, { new: true });
+        if (req.body.profilePicture === null || req.body.profilePicture === '') {
+            const existing = await User.findById(req.user.id).select('profilePicture');
+            oldAvatarToCleanup = existing?.profilePicture;
+            unsetFields.profilePicture = 1;
+        }
+
+        const updateOp: Record<string, unknown> = {};
+        if (Object.keys(updates).length > 0) updateOp.$set = updates;
+        if (Object.keys(unsetFields).length > 0) updateOp.$unset = unsetFields;
+
+        const user = await User.findByIdAndUpdate(req.user.id, updateOp, { new: true });
         if (!user) return res.status(404).json({ message: 'User not found' });
+
+        if (oldAvatarToCleanup) {
+            await sanityService.deleteAssetByUrl(oldAvatarToCleanup);
+        }
 
         res.status(200).json({ message: 'Profile updated successfully', user });
     } catch (error) {
@@ -380,6 +397,12 @@ export const updateProfile = async (req: any, res: Response) => {
 export const uploadAvatar = async (req: any, res: Response) => {
     try {
         if (!req.file) return res.status(400).json({ message: 'No file uploaded' });
+        if (!sanityService.isConfigured()) {
+            return res.status(503).json({ message: 'Media storage service is not configured' });
+        }
+
+        const existingUser = await User.findById(req.user.id).select('profilePicture');
+        const previousAvatar = existingUser?.profilePicture;
 
         const asset = await sanityService.uploadAsset(
             req.file.buffer,
@@ -390,6 +413,10 @@ export const uploadAvatar = async (req: any, res: Response) => {
         const user = await User.findByIdAndUpdate(req.user.id, {
             $set: { profilePicture: asset.url }
         }, { new: true });
+
+        if (previousAvatar && previousAvatar !== asset.url) {
+            await sanityService.deleteAssetByUrl(previousAvatar);
+        }
 
         res.status(200).json({ 
             message: 'Avatar uploaded successfully', 

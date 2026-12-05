@@ -204,6 +204,32 @@
         let allGroups = [];
         let unreadCounts = { dmUnread: {}, groupUnread: {} };
 
+        function escapeHtml(value) {
+            if (value === null || value === undefined) return '';
+            return String(value).replace(/[&<>"']/g, (ch) => {
+                switch (ch) {
+                    case '&': return '&amp;';
+                    case '<': return '&lt;';
+                    case '>': return '&gt;';
+                    case '"': return '&quot;';
+                    case "'": return '&#39;';
+                    default: return ch;
+                }
+            });
+        }
+
+        function safeUrl(url) {
+            try {
+                const parsed = new URL(String(url));
+                if (parsed.protocol === 'https:' || parsed.protocol === 'http:') {
+                    return parsed.href;
+                }
+                return '#';
+            } catch {
+                return '#';
+            }
+        }
+
         // DOM Elements
         const chatSidebar = document.getElementById('chatSidebar');
         const messageArea = document.getElementById('messageArea');
@@ -570,12 +596,25 @@
                         })
                         .map(m => m._id);
 
-                    if (unreadMessageIds.length > 0 && socket) {
-                        socket.emit('messagesRead', {
-                            messageIds: unreadMessageIds,
-                            groupId: type === 'group' ? id : undefined,
-                            userId: currentUser._id || currentUser.id
-                        });
+                    if (unreadMessageIds.length > 0) {
+                        if (socket && socket.connected) {
+                            socket.emit('messagesRead', {
+                                messageIds: unreadMessageIds,
+                                groupId: type === 'group' ? id : undefined,
+                                partnerId: type === 'user' ? id : undefined,
+                                userId: currentUser._id || currentUser.id
+                            });
+                        } else {
+                            fetch('/api/chat/messages/read', {
+                                method: 'PATCH',
+                                headers: { 'Content-Type': 'application/json' },
+                                body: JSON.stringify({
+                                    messageIds: unreadMessageIds,
+                                    groupId: type === 'group' ? id : undefined,
+                                    partnerId: type === 'user' ? id : undefined,
+                                })
+                            }).catch((err) => console.error('[Chat] REST mark read failed:', err));
+                        }
                     }
                 }
             } catch (err) {
@@ -597,13 +636,13 @@
                 }
                 
                 return `
-                    <div class="flex flex-col ${isSent ? 'items-end' : 'items-start'} mb-1 group">
+                    <div class="message-bubble-container flex flex-col ${isSent ? 'items-end' : 'items-start'} mb-1 group">
                         <div class="max-w-[85%] md:max-w-[70%] min-w-[60px] p-2 px-3 rounded-xl shadow-sm border-black/5 border text-sm relative 
                             ${isSent ? 'bubble-sent' : 'bubble-received'}">
                             
-                            ${activeChat.type === 'group' && !isSent ? `<span class="text-[11px] font-bold text-orange-600 block mb-0.5">${senderName}</span>` : ''}
+                            ${activeChat.type === 'group' && !isSent ? `<span class="text-[11px] font-bold text-orange-600 block mb-0.5">${escapeHtml(senderName)}</span>` : ''}
                             
-                            <div class="text-gray-800 leading-relaxed whitespace-pre-wrap">${m.content}</div>
+                            <div class="text-gray-800 leading-relaxed whitespace-pre-wrap">${escapeHtml(m.content)}</div>
                             
                             ${m.attachments && m.attachments.length > 0 ? renderAttachments(m.attachments, isSent) : ''}
                             
@@ -613,7 +652,7 @@
                             </div>
 
                             ${!isSent && currentUser.role === 'admin' ? `
-                                <button class="delete-msg-btn absolute -right-8 top-1/2 -translate-y-1/2 opacity-0 group-hover:opacity-100 text-gray-400 hover:text-red-500 transition" data-msg-id="${m._id}">
+                                <button class="delete-msg-btn absolute -right-8 top-1/2 -translate-y-1/2 opacity-0 group-hover:opacity-100 text-gray-400 hover:text-red-500 transition" data-msg-id="${escapeHtml(m._id)}">
                                     <i class="fa-solid fa-trash-can text-xs"></i>
                                 </button>
                             ` : ''}
@@ -626,16 +665,17 @@
 
         function renderAttachments(attachments, isSent) {
             return `<div class="mt-2 space-y-2">` + attachments.map(url => {
-                const isImg = /\.(jpg|jpeg|png|gif|webp|svg)$/i.test(url);
+                const href = escapeHtml(safeUrl(url));
+                const isImg = /\.(jpg|jpeg|png|gif|webp)(\?.*)?$/i.test(String(url));
                 if (isImg) {
-                    return `<a href="${url}" target="_blank"><img src="${url}" class="max-w-full rounded-lg border border-gray-100 shadow-sm hover:opacity-90 transition"></a>`;
+                    return `<a href="${href}" target="_blank" rel="noopener noreferrer"><img src="${href}" class="max-w-full rounded-lg border border-gray-100 shadow-sm hover:opacity-90 transition"></a>`;
                 }
                 
                 const btnClasses = isSent 
                     ? 'bg-blue-700 text-white hover:bg-blue-800' 
                     : 'bg-gray-100 text-blue-600 hover:bg-blue-50';
 
-                return `<a href="${url}" target="_blank" class="flex items-center gap-2 p-3 rounded-xl transition border border-black/5 text-xs font-bold ${btnClasses}">
+                return `<a href="${href}" target="_blank" rel="noopener noreferrer" class="flex items-center gap-2 p-3 rounded-xl transition border border-black/5 text-xs font-bold ${btnClasses}">
                     <i class="fa-solid fa-file-arrow-down text-base"></i>
                     <span>Download Attachment</span>
                 </a>`;
@@ -686,6 +726,11 @@
         fileInput.addEventListener('change', async (e) => {
             const file = e.target.files[0];
             if (!file) return;
+            if (!activeChat) {
+                showToast('Please select a conversation before uploading a file', 'error');
+                fileInput.value = '';
+                return;
+            }
 
             const formData = new FormData();
             formData.append('file', file);
@@ -833,8 +878,8 @@
                     messageIds.forEach(id => {
                         const icon = document.querySelector(`i[data-msg-id="${id}"]`);
                         if (icon) {
-                            icon.classList.remove('text-blue-500', 'opacity-50');
-                            icon.classList.add('text-blue-300'); // Indicate 'read'
+                            icon.classList.remove('text-gray-400', 'text-blue-500', 'opacity-50');
+                            icon.classList.add('text-[#34b7f1]'); // Indicate 'read'
                         }
                     });
                 }
@@ -848,7 +893,7 @@
             const senderName = isSent ? 'You' : (m.sender.name || 'Unknown');
             
             const div = document.createElement('div');
-            div.className = `flex flex-col ${isSent ? 'items-end' : 'items-start'} mb-1 group`;
+            div.className = `message-bubble-container flex flex-col ${isSent ? 'items-end' : 'items-start'} mb-1 group`;
             
             const attachmentsHtml = m.attachments && m.attachments.length > 0 ? renderAttachments(m.attachments, isSent) : '';
 
@@ -856,15 +901,15 @@
                 <div class="max-w-[85%] md:max-w-[70%] min-w-[60px] p-2 px-3 rounded-xl shadow-sm border-black/5 border text-sm relative 
                     ${isSent ? 'bubble-sent' : 'bubble-received'}">
                     
-                    ${activeChat.type === 'group' && !isSent ? `<span class="text-[11px] font-bold text-orange-600 block mb-0.5">${senderName}</span>` : ''}
+                    ${activeChat.type === 'group' && !isSent ? `<span class="text-[11px] font-bold text-orange-600 block mb-0.5">${escapeHtml(senderName)}</span>` : ''}
                     
-                    <div class="text-gray-800 leading-relaxed whitespace-pre-wrap">${m.content}</div>
+                    <div class="text-gray-800 leading-relaxed whitespace-pre-wrap">${escapeHtml(m.content)}</div>
                     
                     ${attachmentsHtml}
                     
                     <div class="flex items-center justify-end mt-1 space-x-1">
                         <span class="text-[10px] text-gray-400 font-medium">${new Date(m.createdAt || Date.now()).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}</span>
-                        ${isSent ? `<i class="fa-solid fa-check ml-1 text-[10px] text-gray-400"></i>` : ''}
+                        ${isSent ? `<i class="fa-solid fa-check-double ml-1 text-[10px] text-gray-400" data-msg-id="${escapeHtml(m._id || '')}"></i>` : ''}
                     </div>
                 </div>
             `;

@@ -6,7 +6,7 @@ import {
     updateProfile, uploadAvatar 
 } from '../controllers/auth.controller.js';
 import { authenticate } from '../middlewares/auth.js';
-import { chatUpload } from '../middlewares/upload.js';
+import { avatarUpload, withUploadErrorHandling } from '../middlewares/upload.js';
 import path from 'path';
 
 const router = Router();
@@ -59,6 +59,6 @@ router.post('/update-email/:token', initiateNewEmailVerification);
 
 // Profile Management
 router.patch('/profile', authenticate, updateProfile);
-router.post('/profile/avatar', authenticate, chatUpload.single('file'), uploadAvatar);
+router.post('/profile/avatar', authenticate, withUploadErrorHandling(avatarUpload.single('file')), uploadAvatar);
 
 export default router;

@@ -13,6 +13,7 @@ import { Notice } from '../schemas/models/notice.model.js';
 import { NotificationService } from '../services/notification.service.js';
 import { mailService, getPortalBaseUrl } from '../services/mail.service.js';
 import { emailTemplates } from '../services/emailTemplates.js';
+import { canDirectMessage } from '../services/messaging.service.js';
 import mongoose from 'mongoose';
 import chalk from 'chalk';
 
@@ -514,7 +515,13 @@ export const getStudentChatHistory = async (req: any, res: Response) => {
         const { partnerId } = req.query;
         if (!partnerId) return res.status(400).json({ message: 'Partner ID is required' });
 
+        const allowed = await canDirectMessage(String(req.user.id), String(req.user.role), String(partnerId));
+        if (!allowed) {
+            return res.status(403).json({ message: 'Not authorized to access this conversation' });
+        }
+
         const messages = await Message.find({
+            group: { $exists: false },
             $or: [
                 { sender: req.user.id, receiver: partnerId },
                 { sender: partnerId, receiver: req.user.id }
@@ -551,12 +558,22 @@ export const getStudentConversations = async (req: any, res: Response) => {
 export const sendStudentMessage = async (req: any, res: Response) => {
     try {
         const { receiver, content } = req.body;
-        const sender = req.user.id;
+        const sender = String(req.user.id);
+        const trimmedContent = typeof content === 'string' ? content.trim() : '';
+
+        if (!receiver || !trimmedContent) {
+            return res.status(400).json({ message: 'Receiver and message content are required' });
+        }
+
+        const allowed = await canDirectMessage(sender, String(req.user.role), String(receiver));
+        if (!allowed) {
+            return res.status(403).json({ message: 'Not authorized to message this user' });
+        }
 
         const newMessage = await Message.create({
             sender,
             receiver,
-            content
+            content: trimmedContent
         });
 
         req.io?.to(receiver).emit('receiveMessage', newMessage);

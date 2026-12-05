@@ -13,6 +13,7 @@ import { Notice } from '../schemas/models/notice.model.js';
 import { NotificationService } from '../services/notification.service.js';
 import { getPortalBaseUrl } from '../services/mail.service.js';
 import { sanityService } from '../services/sanity.service.js';
+import { canDirectMessage } from '../services/messaging.service.js';
 import mongoose from 'mongoose';
 import chalk from 'chalk';
 
@@ -384,6 +385,9 @@ export const uploadMaterialAsset = async (req: any, res: Response) => {
     try {
         if (!req.file) {
             return res.status(400).json({ message: 'No file uploaded' });
+        }
+        if (!sanityService.isConfigured()) {
+            return res.status(503).json({ message: 'Media storage service is not configured' });
         }
 
         const asset = await sanityService.uploadAsset(req.file.buffer, req.file.originalname, req.file.mimetype);
@@ -887,6 +891,14 @@ export const deleteMaterial = async (req: any, res: Response) => {
         }
 
         await Material.findByIdAndDelete(id);
+
+        if (material.fileUrl) {
+            const stillReferenced = await Material.exists({ fileUrl: material.fileUrl });
+            if (!stillReferenced) {
+                await sanityService.deleteAssetByUrl(material.fileUrl);
+            }
+        }
+
         res.status(200).json({ message: 'Material deleted successfully' });
     } catch (error) {
         res.status(500).json({ message: 'Internal server error' });
@@ -1274,7 +1286,13 @@ export const getTeacherChatHistory = async (req: any, res: Response) => {
         const { partnerId } = req.query;
         if (!partnerId) return res.status(400).json({ message: 'Partner ID is required' });
 
+        const allowed = await canDirectMessage(String(req.user.id), String(req.user.role), String(partnerId));
+        if (!allowed) {
+            return res.status(403).json({ message: 'Not authorized to access this conversation' });
+        }
+
         const messages = await Message.find({
+            group: { $exists: false },
             $or: [
                 { sender: req.user.id, receiver: partnerId },
                 { sender: partnerId, receiver: req.user.id }
@@ -1311,12 +1329,22 @@ export const getTeacherConversations = async (req: any, res: Response) => {
 export const sendTeacherMessage = async (req: any, res: Response) => {
     try {
         const { receiver, content } = req.body;
-        const sender = req.user.id;
+        const sender = String(req.user.id);
+        const trimmedContent = typeof content === 'string' ? content.trim() : '';
+
+        if (!receiver || !trimmedContent) {
+            return res.status(400).json({ message: 'Receiver and message content are required' });
+        }
+
+        const allowed = await canDirectMessage(sender, String(req.user.role), String(receiver));
+        if (!allowed) {
+            return res.status(403).json({ message: 'Not authorized to message this user' });
+        }
 
         const newMessage = await Message.create({
             sender,
             receiver,
-            content
+            content: trimmedContent
         });
 
         req.io?.to(receiver).emit('receiveMessage', newMessage);

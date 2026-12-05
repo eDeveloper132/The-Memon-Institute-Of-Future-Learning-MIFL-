@@ -33,7 +33,7 @@ import {
     saveActivityTime, getActivityTimes, updateActivityTime, deleteActivityTime
 } from '../controllers/teacher.controller.js';
 import { authenticate, authorize } from '../middlewares/auth.js';
-import { chatUpload } from '../middlewares/upload.js';
+import { chatUpload, withUploadErrorHandling } from '../middlewares/upload.js';
 
 const router = Router();
 
@@ -81,7 +81,7 @@ router.get('/materials', getMaterials);
 router.post('/materials', uploadMaterial);
 router.patch('/materials/:id', updateMaterial);
 router.delete('/materials/:id', deleteMaterial);
-router.post('/materials/upload', chatUpload.single('file'), uploadMaterialAsset);
+router.post('/materials/upload', withUploadErrorHandling(chatUpload.single('file')), uploadMaterialAsset);
 router.patch('/courses/:id/curriculum', updateCourseCurriculum);
 router.patch('/classes/:id/curriculum', updateClassCurriculum);
 
