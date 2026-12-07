@@ -4,6 +4,8 @@ export interface IEnrollmentRequest extends Document {
     student: mongoose.Types.ObjectId;
     targetType: 'Class' | 'Course';
     targetId: mongoose.Types.ObjectId;
+    batchId?: mongoose.Types.ObjectId;
+    batchName?: string;
     status: 'pending' | 'approved' | 'denied' | 'cancelled';
     feeAtTimeOfApplication: number;
     appliedAt: Date;
@@ -16,6 +18,8 @@ const enrollmentRequestSchema = new Schema<IEnrollmentRequest>(
         student: { type: Schema.Types.ObjectId, ref: 'User', required: true },
         targetType: { type: String, enum: ['Class', 'Course'], required: true },
         targetId: { type: Schema.Types.ObjectId, refPath: 'targetType', required: true },
+        batchId: { type: Schema.Types.ObjectId },
+        batchName: { type: String, trim: true },
         status: {
             type: String,
             enum: ['pending', 'approved', 'denied', 'cancelled'],

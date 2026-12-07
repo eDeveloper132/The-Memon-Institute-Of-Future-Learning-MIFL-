@@ -33,6 +33,7 @@ const mockDepartmentFind = jest.fn<any>();
 const mockAttendanceFind = jest.fn<any>();
 const mockAttendanceFindOneAndUpdate = jest.fn<any>();
 const mockAttendanceExists = jest.fn<any>();
+const mockAttendanceAggregate = jest.fn<any>();
 
 const mockFeeFind = jest.fn<any>();
 const mockFeeFindOne = jest.fn<any>();
@@ -55,6 +56,7 @@ const mockAssignmentFind = jest.fn<any>();
 const mockSubmissionExists = jest.fn<any>();
 const mockSubmissionCountDocuments = jest.fn<any>();
 const mockSubmissionFind = jest.fn<any>();
+const mockSubmissionAggregate = jest.fn<any>();
 
 const mockExamExists = jest.fn<any>();
 const mockGradeExists = jest.fn<any>();
@@ -130,6 +132,7 @@ jest.unstable_mockModule('../schemas/models/attendance.model.js', () => ({
         find: mockAttendanceFind,
         findOneAndUpdate: mockAttendanceFindOneAndUpdate,
         exists: mockAttendanceExists,
+        aggregate: mockAttendanceAggregate,
     },
 }));
 
@@ -172,7 +175,12 @@ jest.unstable_mockModule('../schemas/models/enrollmentRequest.model.js', () => (
 
 jest.unstable_mockModule('../schemas/models/assignment.model.js', () => ({
     Assignment: { exists: mockAssignmentExists, find: mockAssignmentFind },
-    Submission: { exists: mockSubmissionExists, countDocuments: mockSubmissionCountDocuments, find: mockSubmissionFind },
+    Submission: {
+        exists: mockSubmissionExists,
+        countDocuments: mockSubmissionCountDocuments,
+        find: mockSubmissionFind,
+        aggregate: mockSubmissionAggregate,
+    },
 }));
 
 jest.unstable_mockModule('../schemas/models/exam.model.js', () => ({
@@ -234,6 +242,7 @@ jest.unstable_mockModule('../services/emailTemplates.js', () => ({
 const { getJwtSecret, authenticate } = await import('../middlewares/auth.js');
 const { signup } = await import('../controllers/auth.controller.js');
 const {
+    getAllUsers,
     crudClasses,
     crudCourses,
     updateClassBatches,
@@ -1234,6 +1243,198 @@ describe('Admin Portal Audit Remediations (Isolated Mocked Unit Tests)', () => {
             expect(mockGradeFind).toHaveBeenCalledTimes(1);
             expect(res.body.children[0].summary.attendance).toBe('100%');
             expect(res.body.children[1].summary.attendance).toBe('N/A');
+        });
+
+        it('enriches student directory with classBatchName, enrolledCourses, pendingRequests, feeSummary, and attendanceSummary only when details=true', async () => {
+            const studentId = new mongoose.Types.ObjectId();
+            const classId = new mongoose.Types.ObjectId();
+            const courseId = new mongoose.Types.ObjectId();
+            const batchId = new mongoose.Types.ObjectId();
+            const reqId = new mongoose.Types.ObjectId();
+
+            const studentDoc = {
+                _id: studentId,
+                name: 'Bilal Ahmed',
+                email: 'bilal@example.com',
+                role: 'student',
+                status: 'active',
+                phoneNumber: '0300-1234567',
+                currentClass: { _id: classId, name: 'Grade 10', gradeLevel: '10' },
+                parent: { _id: new mongoose.Types.ObjectId(), name: 'Ahmed Ali', email: 'ahmed@example.com', phoneNumber: '0300-7654321' },
+                toObject() {
+                    return {
+                        _id: this._id,
+                        name: this.name,
+                        email: this.email,
+                        role: this.role,
+                        status: this.status,
+                        phoneNumber: this.phoneNumber,
+                        currentClass: this.currentClass,
+                        parent: this.parent,
+                    };
+                },
+            };
+
+            // 1. Default lightweight call (no details=true) skips extra batched queries
+            mockUserFind.mockReturnValueOnce(makeChain([studentDoc]));
+            const resBasic = makeRes();
+            await getAllUsers({ query: { role: 'student' } } as any, resBasic);
+            expect(resBasic.statusCode).toBe(200);
+            expect(resBasic.body.users).toHaveLength(1);
+            expect(mockCourseFind).not.toHaveBeenCalled();
+            expect(mockFeeAggregate).not.toHaveBeenCalled();
+            expect(mockAttendanceAggregate).not.toHaveBeenCalled();
+
+            // 2. Enriched details=true call batches class batch, course batches, pending requests, fees, and attendance
+            mockUserFind.mockReturnValueOnce(makeChain([studentDoc]));
+            mockClassFind.mockReturnValueOnce(makeChain([
+                { _id: classId, batches: [{ _id: new mongoose.Types.ObjectId(), name: 'Morning Section', students: [studentId] }] },
+            ]));
+            mockCourseFind.mockReturnValueOnce(makeChain([
+                {
+                    _id: courseId,
+                    title: 'Web Development',
+                    code: 'WEB101',
+                    enrolledStudents: [studentId],
+                    batches: [{ _id: batchId, name: 'Batch A', students: [studentId] }],
+                },
+            ]));
+            mockEnrollmentFind.mockReturnValueOnce(makeChain([
+                {
+                    _id: reqId,
+                    student: studentId,
+                    targetType: 'Course',
+                    targetId: { _id: new mongoose.Types.ObjectId(), title: 'AI Basics' },
+                    batchName: 'Weekend Batch',
+                    createdAt: new Date('2026-12-01T00:00:00Z'),
+                },
+            ]));
+            mockFeeAggregate.mockResolvedValueOnce([
+                { _id: studentId, totalVouchers: 2, unpaidCount: 1, overdueCount: 1, totalDue: 3500 },
+            ]);
+            mockAttendanceAggregate.mockResolvedValueOnce([
+                { _id: studentId, total: 10, present: 8, absent: 1, late: 1, excused: 0 },
+            ]);
+
+            const resDetailed = makeRes();
+            await getAllUsers({ query: { role: 'student', details: 'true' } } as any, resDetailed);
+
+            expect(resDetailed.statusCode).toBe(200);
+            expect(resDetailed.body.users).toHaveLength(1);
+            expect(resDetailed.body.users[0]).toMatchObject({
+                name: 'Bilal Ahmed',
+                classBatchName: 'Morning Section',
+                enrolledCourses: [
+                    { _id: String(courseId), title: 'Web Development', code: 'WEB101', batchId: String(batchId), batchName: 'Batch A' },
+                ],
+                pendingRequests: [
+                    { _id: String(reqId), targetType: 'Course', targetName: 'AI Basics', batchName: 'Weekend Batch' },
+                ],
+                feeSummary: { totalVouchers: 2, unpaidCount: 1, overdueCount: 1, totalDue: 3500 },
+                attendanceSummary: { total: 10, present: 8, absent: 1, late: 1, excused: 0, percentage: 80 },
+            });
+        });
+
+        it('enriches teacher directory with assignedClasses, assignedCourses, headedDepartments, grading workload, and attendance only when details=true', async () => {
+            const teacherId = new mongoose.Types.ObjectId();
+            const deptId = new mongoose.Types.ObjectId();
+            const classId = new mongoose.Types.ObjectId();
+            const courseId = new mongoose.Types.ObjectId();
+            const assignId = new mongoose.Types.ObjectId();
+            const stu1 = new mongoose.Types.ObjectId();
+            const stu2 = new mongoose.Types.ObjectId();
+
+            const teacherDoc = {
+                _id: teacherId,
+                name: 'Dr. Hina Tariq',
+                email: 'hina@example.com',
+                role: 'teacher',
+                status: 'active',
+                designation: 'Associate Professor',
+                department: { _id: deptId, name: 'Computer Science', code: 'CS' },
+                toObject() {
+                    return {
+                        _id: this._id,
+                        name: this.name,
+                        email: this.email,
+                        role: this.role,
+                        status: this.status,
+                        designation: this.designation,
+                        department: this.department,
+                    };
+                },
+            };
+
+            // 1. Default lightweight call skips extra batched queries
+            mockUserFind.mockReturnValueOnce(makeChain([teacherDoc]));
+            const resBasic = makeRes();
+            await getAllUsers({ query: { role: 'teacher' } } as any, resBasic);
+            expect(resBasic.statusCode).toBe(200);
+            expect(resBasic.body.users).toHaveLength(1);
+            expect(mockCourseFind).not.toHaveBeenCalled();
+            expect(mockAttendanceAggregate).not.toHaveBeenCalled();
+
+            // 2. Enriched details=true call batches classes, courses, HOD departments, assignments/grading, and attendance
+            mockUserFind.mockReturnValueOnce(makeChain([teacherDoc]));
+            mockClassFind.mockReturnValueOnce(makeChain([
+                {
+                    _id: classId,
+                    name: 'Grade 10',
+                    section: 'A',
+                    gradeLevel: '10',
+                    classTeacher: teacherId,
+                    students: [stu1],
+                    batches: [{ name: 'Morning', students: [stu1] }],
+                    classCurriculumSections: [{ title: 'Term 1', modules: [{ title: 'Mod 1' }, { title: 'Mod 2' }] }],
+                    classCurriculumLocked: false,
+                },
+            ]));
+            mockCourseFind.mockReturnValueOnce(makeChain([
+                {
+                    _id: courseId,
+                    title: 'Data Structures',
+                    code: 'CS201',
+                    teacher: teacherId,
+                    enrolledStudents: [stu1, stu2],
+                    batches: [{ name: 'Batch A', students: [stu1, stu2] }],
+                    curriculumSections: [{ title: 'Trees', modules: [{ title: 'BST' }] }],
+                    curriculumLocked: true,
+                },
+            ]));
+            mockDepartmentFind.mockReturnValueOnce(makeChain([
+                { _id: deptId, name: 'Computer Science', code: 'CS', headOfDepartment: teacherId },
+            ]));
+            mockAssignmentFind.mockReturnValueOnce(makeChain([
+                { _id: assignId, teacher: teacherId },
+            ]));
+            mockAttendanceAggregate.mockResolvedValueOnce([
+                { _id: teacherId, total: 20, present: 19, absent: 0, late: 1, excused: 0 },
+            ]);
+            mockSubmissionAggregate.mockResolvedValueOnce([
+                { _id: assignId, count: 4 },
+            ]);
+
+            const resDetailed = makeRes();
+            await getAllUsers({ query: { role: 'teacher', details: 'true' } } as any, resDetailed);
+
+            expect(resDetailed.statusCode).toBe(200);
+            expect(resDetailed.body.users).toHaveLength(1);
+            expect(resDetailed.body.users[0]).toMatchObject({
+                name: 'Dr. Hina Tariq',
+                assignedClasses: [
+                    { _id: String(classId), name: 'Grade 10', studentCount: 1, batchNames: ['Morning'], curriculumModulesCount: 2, curriculumLocked: false },
+                ],
+                assignedCourses: [
+                    { _id: String(courseId), title: 'Data Structures', code: 'CS201', studentCount: 2, batchNames: ['Batch A'], curriculumModulesCount: 1, curriculumLocked: true },
+                ],
+                headedDepartments: [
+                    { _id: String(deptId), name: 'Computer Science', code: 'CS' },
+                ],
+                assignmentsCount: 1,
+                pendingGradingCount: 4,
+                totalStudentsReached: 2,
+                attendanceSummary: { total: 20, present: 19, absent: 0, late: 1, excused: 0, percentage: 95 },
+            });
         });
     });
 });

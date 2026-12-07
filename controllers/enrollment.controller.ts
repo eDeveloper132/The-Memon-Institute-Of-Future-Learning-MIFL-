@@ -49,6 +49,9 @@ export const getAvailableOpportunities = async (req: any, res: Response) => {
             let isEnrolled = false;
             let enrolledCount = 0;
             let isFull = false;
+            let enrolledBatchId: string | null = null;
+            let enrolledBatchName: string | null = null;
+            let availableBatches: Array<{ _id: string; name: string; enrolledCount: number; isEnrolled: boolean }> = [];
 
             if (type === 'Class') {
                 const members = getUniqueClassStudentIds(item);
@@ -59,12 +62,32 @@ export const getAvailableOpportunities = async (req: any, res: Response) => {
                 const members = getUniqueCourseStudentIds(item);
                 enrolledCount = members.size;
                 isEnrolled = members.has(studentId);
+                availableBatches = (item.batches || []).map((b: any) => {
+                    const batchStudents = Array.isArray(b.students) ? b.students : [];
+                    const studentInBatch = batchStudents.some((sid: any) => String(sid) === studentId);
+                    if (studentInBatch && !enrolledBatchId) {
+                        enrolledBatchId = String(b._id);
+                        enrolledBatchName = b.name;
+                    }
+                    return {
+                        _id: String(b._id),
+                        name: b.name,
+                        enrolledCount: batchStudents.length,
+                        isEnrolled: studentInBatch,
+                    };
+                });
             }
 
+            const baseObj = item.toObject();
             return {
-                ...item.toObject(),
+                ...baseObj,
                 enrolledCount,
                 isFull,
+                availableBatches,
+                enrolledBatchId,
+                enrolledBatchName,
+                requestedBatchId: request?.batchId ? String(request.batchId) : null,
+                requestedBatchName: request?.batchName || null,
                 requestId: request?._id || null,
                 enrollmentStatus: request ? 'pending' : (isEnrolled ? 'enrolled' : 'none')
             };
@@ -86,13 +109,21 @@ export const getAvailableOpportunities = async (req: any, res: Response) => {
 export const applyForEnrollment = async (req: any, res: Response) => {
     try {
         const studentId = String(req.user.id);
-        const { targetType, targetId } = req.body;
+        const { targetType, targetId, batchId } = req.body;
 
         if (!['Class', 'Course'].includes(targetType)) {
             return res.status(400).json({ message: 'Invalid target type' });
         }
         if (!mongoose.Types.ObjectId.isValid(String(targetId))) {
             return res.status(400).json({ message: 'Invalid target ID' });
+        }
+        if (batchId !== undefined && batchId !== null && batchId !== '') {
+            if (targetType !== 'Course') {
+                return res.status(400).json({ message: 'Batch selection is only supported for Course applications' });
+            }
+            if (!mongoose.Types.ObjectId.isValid(String(batchId))) {
+                return res.status(400).json({ message: 'Invalid batch ID' });
+            }
         }
 
         const student = await User.findById(studentId);
@@ -108,6 +139,27 @@ export const applyForEnrollment = async (req: any, res: Response) => {
         }
 
         if (!target) return res.status(404).json({ message: `${targetType} not found` });
+
+        // Require a valid course batch for Course enrollment applications (course-only selection is not allowed)
+        let selectedBatch: { _id: mongoose.Types.ObjectId; name: string } | null = null;
+        if (targetType === 'Course') {
+            const courseBatches = Array.isArray(target.batches) ? target.batches : [];
+            if (courseBatches.length === 0) {
+                return res.status(400).json({
+                    message: 'No batches are available for this course yet. Enrollment requires selecting a course batch.',
+                });
+            }
+            if (batchId === undefined || batchId === null || batchId === '') {
+                return res.status(400).json({
+                    message: 'A course batch must be selected before applying for this course',
+                });
+            }
+            const matched = courseBatches.find((b: any) => String(b._id) === String(batchId));
+            if (!matched) {
+                return res.status(400).json({ message: 'Selected batch does not belong to this course' });
+            }
+            selectedBatch = { _id: matched._id, name: matched.name };
+        }
 
         // Check if already enrolled (including batch rosters) and enforce Class capacity
         const existingMembers = targetType === 'Class'
@@ -127,6 +179,19 @@ export const applyForEnrollment = async (req: any, res: Response) => {
             return res.status(409).json({ message: 'This class has reached maximum capacity' });
         }
         
+        const insertDoc: Record<string, unknown> = {
+            student: studentId,
+            targetType,
+            targetId,
+            status: 'pending',
+            feeAtTimeOfApplication: Number((target as any).enrollmentFee || 0),
+            appliedAt: new Date(),
+        };
+        if (selectedBatch) {
+            insertDoc.batchId = selectedBatch._id;
+            insertDoc.batchName = selectedBatch.name;
+        }
+
         // Atomically insert a single pending request per (student, targetType, targetId) to prevent duplicate races
         const upsertResult: any = await EnrollmentRequest.findOneAndUpdate(
             {
@@ -136,14 +201,7 @@ export const applyForEnrollment = async (req: any, res: Response) => {
                 status: 'pending',
             },
             {
-                $setOnInsert: {
-                    student: studentId,
-                    targetType,
-                    targetId,
-                    status: 'pending',
-                    feeAtTimeOfApplication: Number((target as any).enrollmentFee || 0),
-                    appliedAt: new Date(),
-                },
+                $setOnInsert: insertDoc,
             },
             { upsert: true, new: true, includeResultMetadata: true }
         );
@@ -154,7 +212,8 @@ export const applyForEnrollment = async (req: any, res: Response) => {
 
         const request = upsertResult?.value ?? upsertResult;
 
-        const targetName = (target as any).name || (target as any).title || targetType;
+        const rawTargetName = (target as any).name || (target as any).title || targetType;
+        const targetName = selectedBatch ? `${rawTargetName} (Batch: ${selectedBatch.name})` : rawTargetName;
         const protocol = String(req.headers['x-forwarded-proto'] || req.protocol);
         const baseUrl = getPortalBaseUrl(req.get('host'), protocol);
 

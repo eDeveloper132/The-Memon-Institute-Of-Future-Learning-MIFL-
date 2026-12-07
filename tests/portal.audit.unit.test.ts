@@ -455,6 +455,7 @@ describe('Student & Teacher Portal Audit Remediation (Isolated Mocked Unit Tests
     it('PHR 200: enrollCourse routes through canonical EnrollmentRequest instead of direct bypass', async () => {
         const courseId = new mongoose.Types.ObjectId().toString();
         const studentId = new mongoose.Types.ObjectId().toString();
+        const batchId = new mongoose.Types.ObjectId();
         const saveSpy = jest.fn<any>();
 
         mockCourseFindById.mockResolvedValue({
@@ -462,7 +463,7 @@ describe('Student & Teacher Portal Audit Remediation (Isolated Mocked Unit Tests
             title: 'Data Science',
             enrollmentFee: 5000,
             enrolledStudents: [],
-            batches: [],
+            batches: [{ _id: batchId, name: 'Morning Batch', students: [] }],
             save: saveSpy,
         });
         mockEnrollmentFindOneAndUpdate.mockResolvedValue({
@@ -471,6 +472,8 @@ describe('Student & Teacher Portal Audit Remediation (Isolated Mocked Unit Tests
                 student: studentId,
                 targetType: 'Course',
                 targetId: courseId,
+                batchId,
+                batchName: 'Morning Batch',
                 status: 'pending',
             },
             lastErrorObject: { updatedExisting: false },
@@ -484,6 +487,7 @@ describe('Student & Teacher Portal Audit Remediation (Isolated Mocked Unit Tests
             {
                 user: { id: studentId, role: 'student' },
                 params: { courseId },
+                body: { batchId: String(batchId) },
                 headers: {},
                 protocol: 'https',
                 get: () => 'mifl.app',
@@ -744,6 +748,7 @@ describe('Student & Teacher Portal Audit Remediation (Isolated Mocked Unit Tests
     it('PHR 202: duplicate-pending race in applyForEnrollment returns 409 via atomic upsert', async () => {
         const studentId = new mongoose.Types.ObjectId().toString();
         const courseId = new mongoose.Types.ObjectId().toString();
+        const batchId = new mongoose.Types.ObjectId();
 
         mockUserFindById.mockResolvedValue({ _id: studentId, currentClass: null });
         mockCourseFindById.mockResolvedValue({
@@ -751,7 +756,7 @@ describe('Student & Teacher Portal Audit Remediation (Isolated Mocked Unit Tests
             title: 'AI',
             enrollmentFee: 1000,
             enrolledStudents: [],
-            batches: [],
+            batches: [{ _id: batchId, name: 'Batch A', students: [] }],
         });
         mockEnrollmentFindOneAndUpdate.mockResolvedValue({
             value: { _id: 'existing-req' },
@@ -760,7 +765,7 @@ describe('Student & Teacher Portal Audit Remediation (Isolated Mocked Unit Tests
 
         const res = createMockRes();
         await enrollmentCtrl.applyForEnrollment(
-            { user: { id: studentId, role: 'student' }, body: { targetType: 'Course', targetId: courseId } },
+            { user: { id: studentId, role: 'student' }, body: { targetType: 'Course', targetId: courseId, batchId: String(batchId) } },
             res
         );
         expect(res.status).toHaveBeenCalledWith(409);

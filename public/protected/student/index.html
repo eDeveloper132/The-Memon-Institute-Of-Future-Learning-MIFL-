@@ -61,13 +61,60 @@
             </section>
         </div>
 
+        <!-- Course & Class Curriculum Data Table -->
+        <section class="mt-10 bg-white rounded-2xl shadow-sm border border-gray-100 overflow-hidden">
+            <div class="p-6 border-b border-gray-100 flex flex-wrap items-center justify-between gap-4">
+                <div>
+                    <h3 class="text-xl font-bold text-gray-900 flex items-center gap-3">
+                        <i class="fa-solid fa-table-list text-blue-600"></i> My Curriculum
+                    </h3>
+                    <p class="text-xs text-gray-500 mt-1">Teacher-published course and class curriculum modules displayed in standard data table form.</p>
+                </div>
+                <div class="flex flex-wrap items-center gap-2">
+                    <div class="relative">
+                        <i class="fa-solid fa-magnifying-glass absolute left-3 top-2.5 text-gray-400 text-xs"></i>
+                        <input type="text" id="dashCurriculumSearch" placeholder="Search curriculum..." class="pl-8 pr-3 py-1.5 bg-gray-50 border border-gray-200 rounded-lg text-xs outline-none focus:ring-2 focus:ring-blue-500 w-48">
+                    </div>
+                    <select id="dashCurriculumFilter" class="px-3 py-1.5 bg-gray-50 border border-gray-200 rounded-lg text-xs font-semibold text-gray-700 outline-none focus:ring-2 focus:ring-blue-500 cursor-pointer">
+                        <option value="all">All Curriculums</option>
+                    </select>
+                    <a href="/protected/student/curriculum.html" class="px-3 py-1.5 rounded-lg bg-blue-50 text-blue-700 hover:bg-blue-600 hover:text-white text-xs font-bold border border-blue-200 transition inline-flex items-center gap-1.5">
+                        Full Table <i class="fa-solid fa-arrow-right text-[10px]"></i>
+                    </a>
+                </div>
+            </div>
+            <div class="overflow-x-auto">
+                <table class="w-full text-left border-collapse">
+                    <thead class="bg-gray-50 border-b border-gray-200 text-[11px] font-bold text-gray-500 uppercase tracking-wider">
+                        <tr>
+                            <th class="px-4 py-3 w-10">#</th>
+                            <th class="px-4 py-3 min-w-[160px]">Course / Class</th>
+                            <th class="px-4 py-3 min-w-[140px]">Section</th>
+                            <th class="px-4 py-3 min-w-[220px]">Module &amp; Description</th>
+                            <th class="px-4 py-3 min-w-[100px]">Duration</th>
+                            <th class="px-4 py-3 min-w-[190px]">Daily Topics</th>
+                            <th class="px-4 py-3 min-w-[130px]">Resources</th>
+                        </tr>
+                    </thead>
+                    <tbody id="dashCurriculumBody" class="divide-y divide-gray-100 text-sm">
+                        <tr>
+                            <td colspan="7" class="px-6 py-10 text-center text-gray-400 text-xs">Loading curriculum table...</td>
+                        </tr>
+                    </tbody>
+                </table>
+            </div>
+            <div id="dashCurriculumFooter" class="px-4 py-2.5 bg-gray-50/70 border-t border-gray-100 text-xs text-gray-500 font-semibold flex justify-between items-center">
+                <span>0 curriculum modules</span>
+            </div>
+        </section>
+
         <!-- Enrollment Opportunities -->
         <section class="mt-12 bg-white p-8 rounded-2xl shadow-sm border border-gray-100">
             <div class="mb-8">
                 <h3 class="text-2xl font-black text-gray-900 flex items-center gap-4">
                     <i class="fa-solid fa-graduation-cap text-indigo-600"></i> Explore Opportunities
                 </h3>
-                <p class="text-gray-500 mt-1 font-medium">Join new classes or enroll in specialized courses.</p>
+                <p class="text-gray-500 mt-1 font-medium">Join new classes or enroll in specialized courses and select your preferred course batch.</p>
             </div>
 
             <div class="grid grid-cols-1 md:grid-cols-2 gap-8">
@@ -102,6 +149,17 @@
                 .replace(/'/g, '&#39;');
         }
 
+        function safeUrl(url) {
+            if (!url || typeof url !== 'string') return '#';
+            const trimmed = url.trim();
+            if (/^https?:\/\//i.test(trimmed) || (trimmed.startsWith('/') && !trimmed.startsWith('//'))) {
+                return trimmed;
+            }
+            return '#';
+        }
+
+        let dashCurriculumRows = [];
+
         async function fetchDashboardData() {
             try {
                 // Fetch profile first to get class info
@@ -123,6 +181,7 @@
                     updateFees(),
                     updateAssignments(),
                     updateNotices(),
+                    updateCurriculumTable(),
                     updateEnrollmentOpportunities()
                 ]);
 
@@ -277,24 +336,90 @@
                 return;
             }
 
-            container.innerHTML = items.map(item => `
-                <div class="p-4 rounded-2xl bg-gray-50 border border-gray-100 flex justify-between items-center group hover:bg-white hover:shadow-xl hover:shadow-indigo-500/5 transition duration-300">
-                    <div>
-                        <p class="font-bold text-gray-900">${escapeHtml(item.name || item.title)}</p>
-                        <div class="flex items-center gap-3 mt-1">
-                            <span class="text-[10px] font-black uppercase text-gray-400 tracking-widest">${type === 'Class' ? `Grade ${escapeHtml(item.gradeLevel)}` : escapeHtml(item.code)}</span>
-                            <span class="w-1 h-1 bg-gray-300 rounded-full"></span>
-                            <span class="text-[10px] font-black uppercase text-green-600 tracking-widest">PKR ${Number(item.enrollmentFee || 0).toLocaleString()} Fee</span>
+            container.innerHTML = items.map(item => {
+                const safeId = escapeHtml(item._id);
+                const batches = type === 'Course' && Array.isArray(item.availableBatches) ? item.availableBatches : [];
+                const hasBatches = batches.length > 0;
+                const teacherLabel = type === 'Class' ? item.classTeacher?.name : item.teacher?.name;
+
+                let batchSectionHtml = '';
+                if (type === 'Course') {
+                    if (item.enrollmentStatus === 'none') {
+                        if (hasBatches) {
+                            const autoSelectSingle = batches.length === 1;
+                            const optionsHtml = [
+                                autoSelectSingle ? '' : '<option value="">Select a course batch...</option>',
+                                ...batches.map(b => `
+                                    <option value="${escapeHtml(b._id)}" ${autoSelectSingle ? 'selected' : ''}>
+                                        ${escapeHtml(b.name)} (${Number(b.enrolledCount || 0)} enrolled)
+                                    </option>
+                                `)
+                            ].join('');
+
+                            batchSectionHtml = `
+                                <div class="mt-3 pt-3 border-t border-gray-200/70">
+                                    <label class="block text-[10px] font-black uppercase tracking-widest text-blue-600 mb-1.5">
+                                        <i class="fa-solid fa-layer-group mr-1"></i> Select Course Batch <span class="text-red-500">*</span>
+                                    </label>
+                                    <select
+                                        data-batch-select="${safeId}"
+                                        aria-label="Select batch for ${escapeHtml(item.title || 'course')}"
+                                        class="w-full px-3 py-2 text-xs font-semibold text-gray-800 bg-white border border-gray-200 rounded-xl focus:ring-2 focus:ring-blue-500 focus:border-blue-500 outline-none transition">
+                                        ${optionsHtml}
+                                    </select>
+                                </div>
+                            `;
+                        } else {
+                            batchSectionHtml = `
+                                <div class="mt-3 pt-3 border-t border-gray-200/70">
+                                    <p class="text-[11px] font-bold text-gray-400 italic flex items-center gap-1.5">
+                                        <i class="fa-solid fa-circle-info"></i> No batches available for this course yet.
+                                    </p>
+                                </div>
+                            `;
+                        }
+                    } else if (item.enrollmentStatus === 'pending' && item.requestedBatchName) {
+                        batchSectionHtml = `
+                            <div class="mt-2.5 flex items-center gap-2">
+                                <span class="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-orange-50 text-orange-700 border border-orange-100 text-[10px] font-black uppercase tracking-wider">
+                                    <i class="fa-solid fa-layer-group"></i> Batch: ${escapeHtml(item.requestedBatchName)}
+                                </span>
+                            </div>
+                        `;
+                    } else if (item.enrollmentStatus === 'enrolled' && item.enrolledBatchName) {
+                        batchSectionHtml = `
+                            <div class="mt-2.5 flex items-center gap-2">
+                                <span class="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-green-50 text-green-700 border border-green-100 text-[10px] font-black uppercase tracking-wider">
+                                    <i class="fa-solid fa-layer-group"></i> Batch: ${escapeHtml(item.enrolledBatchName)}
+                                </span>
+                            </div>
+                        `;
+                    }
+                }
+
+                return `
+                <div class="p-4 rounded-2xl bg-gray-50 border border-gray-100 group hover:bg-white hover:shadow-xl hover:shadow-indigo-500/5 transition duration-300">
+                    <div class="flex justify-between items-start gap-4">
+                        <div class="min-w-0 flex-1">
+                            <p class="font-bold text-gray-900 truncate">${escapeHtml(item.name || item.title)}</p>
+                            <div class="flex flex-wrap items-center gap-2 mt-1">
+                                <span class="text-[10px] font-black uppercase text-gray-400 tracking-widest">${type === 'Class' ? `Grade ${escapeHtml(item.gradeLevel)}` : escapeHtml(item.code)}</span>
+                                <span class="w-1 h-1 bg-gray-300 rounded-full"></span>
+                                <span class="text-[10px] font-black uppercase text-green-600 tracking-widest">PKR ${Number(item.enrollmentFee || 0).toLocaleString()} Fee</span>
+                                ${teacherLabel ? `<span class="w-1 h-1 bg-gray-300 rounded-full"></span><span class="text-[10px] font-bold text-gray-500">${escapeHtml(teacherLabel)}</span>` : ''}
+                            </div>
+                        </div>
+                        <div class="shrink-0">
+                            ${renderEnrollmentButton(item, type, batches)}
                         </div>
                     </div>
-                    <div>
-                        ${renderEnrollmentButton(item, type)}
-                    </div>
+                    ${batchSectionHtml}
                 </div>
-            `).join('');
+            `;
+            }).join('');
         }
 
-        function renderEnrollmentButton(item, type) {
+        function renderEnrollmentButton(item, type, batches = []) {
             if (item.enrollmentStatus === 'enrolled') {
                 return '<span class="px-4 py-2 bg-green-100 text-green-600 rounded-xl text-xs font-black uppercase tracking-widest">Enrolled</span>';
             }
@@ -302,39 +427,83 @@
                 return `
                     <div class="flex flex-col items-end gap-1">
                         <span class="px-4 py-2 bg-orange-100 text-orange-600 rounded-xl text-xs font-black uppercase tracking-widest">Pending</span>
-                        <button data-action="cancel" data-request-id="${escapeHtml(item.requestId)}" class="text-[9px] font-black uppercase text-red-400 hover:text-red-600 tracking-tighter">Cancel</button>
+                        <button type="button" data-action="cancel" data-request-id="${escapeHtml(item.requestId)}" class="text-[9px] font-black uppercase text-red-400 hover:text-red-600 tracking-tighter">Cancel</button>
                     </div>
                 `;
             }
-            return `<button data-action="apply" data-type="${escapeHtml(type)}" data-id="${escapeHtml(item._id)}" class="px-6 py-2 bg-indigo-600 text-white rounded-xl text-xs font-black uppercase tracking-widest hover:bg-indigo-700 shadow-lg shadow-indigo-500/20 active:scale-95 transition">Apply</button>`;
+            if (type === 'Class' && item.isFull) {
+                return '<span class="px-4 py-2 bg-gray-200 text-gray-500 rounded-xl text-xs font-black uppercase tracking-widest">Full</span>';
+            }
+            if (type === 'Course') {
+                const hasBatches = batches.length > 0;
+                if (!hasBatches) {
+                    return `<button type="button" disabled title="No course batches available" class="px-6 py-2 bg-gray-200 text-gray-400 rounded-xl text-xs font-black uppercase tracking-widest cursor-not-allowed">Apply</button>`;
+                }
+                const initiallyDisabled = batches.length > 1;
+                return `<button type="button" data-action="apply" data-type="Course" data-id="${escapeHtml(item._id)}" data-has-batches="true" ${initiallyDisabled ? 'disabled title="Select a course batch first"' : ''} class="px-6 py-2 rounded-xl text-xs font-black uppercase tracking-widest transition ${initiallyDisabled ? 'bg-gray-200 text-gray-400 cursor-not-allowed' : 'bg-indigo-600 text-white hover:bg-indigo-700 shadow-lg shadow-indigo-500/20 active:scale-95'}">Apply</button>`;
+            }
+            return `<button type="button" data-action="apply" data-type="${escapeHtml(type)}" data-id="${escapeHtml(item._id)}" class="px-6 py-2 bg-indigo-600 text-white rounded-xl text-xs font-black uppercase tracking-widest hover:bg-indigo-700 shadow-lg shadow-indigo-500/20 active:scale-95 transition">Apply</button>`;
         }
+
+        // Sync Course Apply button enabled/disabled state with batch selection
+        document.getElementById('availableCourses')?.addEventListener('change', (e) => {
+            const select = e.target.closest('select[data-batch-select]');
+            if (!select) return;
+            const courseId = select.getAttribute('data-batch-select');
+            const applyBtn = document.querySelector(`button[data-action="apply"][data-type="Course"][data-id="${CSS.escape(courseId)}"]`);
+            if (!applyBtn) return;
+
+            const hasSelection = Boolean(select.value);
+            applyBtn.disabled = !hasSelection;
+            applyBtn.title = hasSelection ? '' : 'Select a course batch first';
+            applyBtn.className = hasSelection
+                ? 'px-6 py-2 rounded-xl text-xs font-black uppercase tracking-widest transition bg-indigo-600 text-white hover:bg-indigo-700 shadow-lg shadow-indigo-500/20 active:scale-95'
+                : 'px-6 py-2 rounded-xl text-xs font-black uppercase tracking-widest transition bg-gray-200 text-gray-400 cursor-not-allowed';
+        });
 
         // Event Delegation for Enrollment
         document.body.addEventListener('click', (e) => {
             const btn = e.target.closest('button[data-action]');
-            if (!btn) return;
+            if (!btn || btn.disabled) return;
 
             const action = btn.dataset.action;
             if (action === 'apply') {
-                window.applyEnrollment(btn.dataset.type, btn.dataset.id);
+                const targetType = btn.dataset.type;
+                const targetId = btn.dataset.id;
+                let batchId = '';
+
+                if (targetType === 'Course') {
+                    const selectEl = document.querySelector(`select[data-batch-select="${CSS.escape(targetId)}"]`);
+                    batchId = selectEl ? selectEl.value : '';
+                    if (!batchId) {
+                        selectEl?.focus();
+                        showToast('Please select a course batch before applying', 'error');
+                        return;
+                    }
+                }
+
+                window.applyEnrollment(targetType, targetId, batchId || undefined);
             } else if (action === 'cancel') {
                 window.cancelApplication(btn.dataset.requestId);
             }
         });
 
-        window.applyEnrollment = async (targetType, targetId) => {
+        window.applyEnrollment = async (targetType, targetId, batchId) => {
             try {
+                const payload = { targetType, targetId };
+                if (batchId) payload.batchId = batchId;
+
                 const res = await fetch('/api/enrollment/apply', {
                     method: 'POST',
                     headers: { 'Content-Type': 'application/json' },
-                    body: JSON.stringify({ targetType, targetId })
+                    body: JSON.stringify(payload)
                 });
 
                 if (res.ok) {
                     showToast('Application submitted successfully', 'success');
                     updateEnrollmentOpportunities();
                 } else {
-                    const data = await res.json();
+                    const data = await res.json().catch(() => ({}));
                     showToast(data.message || 'Enrollment failed', 'error');
                 }
             } catch (err) {
@@ -358,6 +527,134 @@
                 showToast('Network error', 'error');
             }
         };
+
+        async function updateCurriculumTable() {
+            const tbody = document.getElementById('dashCurriculumBody');
+            const filterEl = document.getElementById('dashCurriculumFilter');
+            if (!tbody || !filterEl) return;
+
+            try {
+                const res = await fetch('/api/student/roadmaps');
+                if (!res.ok) throw new Error('Failed to load curriculum');
+                const { myClass, myCourses } = await res.json();
+
+                dashCurriculumRows = [];
+                const entityOptions = [];
+                let order = 0;
+
+                const collect = (type, item) => {
+                    if (!item) return;
+                    const key = `${type}:${item._id}`;
+                    const title = type === 'course' ? (item.title || 'Course') : (item.name || 'Class');
+                    const batchName = item.enrolledBatchName || null;
+                    entityOptions.push({ key, label: `[${type === 'class' ? 'Class' : 'Course'}] ${title}${batchName ? ` — ${batchName}` : ''}` });
+
+                    const sections = [...(type === 'course' ? (item.curriculumSections || []) : (item.classCurriculumSections || []))]
+                        .sort((a, b) => (a?.order ?? 0) - (b?.order ?? 0));
+
+                    sections.forEach((sec, sIdx) => {
+                        const modules = [...(sec.modules || [])].sort((a, b) => (a?.order ?? 0) - (b?.order ?? 0));
+                        modules.forEach((mod, mIdx) => {
+                            order += 1;
+                            dashCurriculumRows.push({
+                                order,
+                                entityKey: key,
+                                entityType: type,
+                                entityTitle: title,
+                                batchName,
+                                sectionTitle: sec.title || `Section ${sIdx + 1}`,
+                                moduleTitle: mod.title || `Module ${mIdx + 1}`,
+                                description: mod.description || '',
+                                duration: mod.duration || 'Flexible',
+                                daySchedules: Array.isArray(mod.daySchedules) ? mod.daySchedules : [],
+                                resources: (mod.resources || []).filter(r => safeUrl(r?.url) !== '#'),
+                            });
+                        });
+                    });
+                };
+
+                if (myClass) collect('class', myClass);
+                (myCourses || []).forEach(c => collect('course', c));
+
+                const prevVal = filterEl.value || 'all';
+                filterEl.innerHTML = '<option value="all">All Curriculums</option>';
+                entityOptions.forEach(opt => {
+                    const el = document.createElement('option');
+                    el.value = opt.key;
+                    el.textContent = opt.label;
+                    filterEl.appendChild(el);
+                });
+                filterEl.value = (prevVal === 'all' || entityOptions.some(o => o.key === prevVal)) ? prevVal : 'all';
+
+                renderDashCurriculumTable();
+            } catch (err) {
+                tbody.innerHTML = '<tr><td colspan="7" class="px-6 py-8 text-center text-red-500 text-xs font-semibold">Unable to load curriculum table.</td></tr>';
+            }
+        }
+
+        function renderDashCurriculumTable() {
+            const tbody = document.getElementById('dashCurriculumBody');
+            const footer = document.getElementById('dashCurriculumFooter');
+            const filterVal = document.getElementById('dashCurriculumFilter')?.value || 'all';
+            const query = (document.getElementById('dashCurriculumSearch')?.value || '').toLowerCase().trim();
+            if (!tbody) return;
+
+            const filtered = dashCurriculumRows.filter(row => {
+                if (filterVal !== 'all' && row.entityKey !== filterVal) return false;
+                if (!query) return true;
+                const text = [
+                    row.entityTitle,
+                    row.batchName,
+                    row.sectionTitle,
+                    row.moduleTitle,
+                    row.description,
+                    row.duration,
+                    ...row.daySchedules.map(d => `${d.dayOfWeek} ${d.topic}`),
+                ].filter(Boolean).join(' ').toLowerCase();
+                return text.includes(query);
+            });
+
+            if (footer) {
+                footer.innerHTML = `<span>Showing ${filtered.length} of ${dashCurriculumRows.length} curriculum module${dashCurriculumRows.length === 1 ? '' : 's'}</span>`;
+            }
+
+            if (filtered.length === 0) {
+                tbody.innerHTML = `<tr><td colspan="7" class="px-6 py-10 text-center text-gray-400 text-xs italic">${dashCurriculumRows.length === 0 ? 'No curriculum has been published by your teachers yet.' : 'No curriculum modules match your filter.'}</td></tr>`;
+                return;
+            }
+
+            tbody.innerHTML = filtered.map((row, idx) => `
+                <tr class="${idx % 2 === 1 ? 'bg-gray-50/40' : 'bg-white'} hover:bg-blue-50/40 transition-colors align-top">
+                    <td class="px-4 py-3 font-mono text-xs font-bold text-gray-400">${row.order}</td>
+                    <td class="px-4 py-3">
+                        <span class="px-1.5 py-0.5 rounded text-[9px] font-black uppercase ${row.entityType === 'class' ? 'bg-indigo-100 text-indigo-700' : 'bg-blue-100 text-blue-700'}">${escapeHtml(row.entityType)}</span>
+                        <div class="font-bold text-gray-900 mt-0.5">${escapeHtml(row.entityTitle)}</div>
+                        ${row.batchName ? `<span class="inline-block mt-1 px-2 py-0.5 rounded-full text-[10px] font-bold bg-indigo-50 text-indigo-700 border border-indigo-200">${escapeHtml(row.batchName)}</span>` : ''}
+                    </td>
+                    <td class="px-4 py-3 font-semibold text-gray-700 text-xs">${escapeHtml(row.sectionTitle)}</td>
+                    <td class="px-4 py-3">
+                        <div class="font-bold text-gray-900">${escapeHtml(row.moduleTitle)}</div>
+                        <p class="text-xs text-gray-500 mt-0.5 line-clamp-2">${escapeHtml(row.description || '—')}</p>
+                    </td>
+                    <td class="px-4 py-3 whitespace-nowrap">
+                        <span class="px-2 py-0.5 rounded bg-slate-100 text-slate-700 text-xs font-semibold border border-slate-200">${escapeHtml(row.duration)}</span>
+                    </td>
+                    <td class="px-4 py-3 text-xs">
+                        ${row.daySchedules.length > 0
+                            ? row.daySchedules.slice(0, 2).map(d => `<div><span class="font-bold text-blue-700">${escapeHtml(d.dayOfWeek)}:</span> ${escapeHtml(d.topic)}</div>`).join('') + (row.daySchedules.length > 2 ? `<div class="text-[11px] font-bold text-blue-600 mt-0.5">+${row.daySchedules.length - 2} more</div>` : '')
+                            : '<span class="text-gray-400 italic">—</span>'}
+                    </td>
+                    <td class="px-4 py-3 text-xs">
+                        ${row.resources.length > 0
+                            ? row.resources.slice(0, 2).map(r => `<a href="${escapeHtml(safeUrl(r.url))}" target="_blank" rel="noopener noreferrer" class="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-blue-50 text-blue-700 hover:bg-blue-600 hover:text-white font-semibold mr-1 mb-1 transition"><i class="fa-solid fa-file-arrow-down text-[10px]"></i>${escapeHtml(r.title || 'File')}</a>`).join('')
+                            : '<span class="text-gray-400 italic">None</span>'}
+                    </td>
+                </tr>
+            `).join('');
+        }
+
+        document.getElementById('dashCurriculumFilter')?.addEventListener('change', renderDashCurriculumTable);
+        document.getElementById('dashCurriculumSearch')?.addEventListener('input', renderDashCurriculumTable);
 
         document.getElementById('markAllReadDash')?.addEventListener('click', async () => {
             try {

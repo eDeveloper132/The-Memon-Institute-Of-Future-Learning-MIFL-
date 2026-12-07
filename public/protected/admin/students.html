@@ -13,36 +13,74 @@
     
     <ui-navbar title="Student Management"></ui-navbar>
 
-    <main class="p-8 max-w-7xl mx-auto">
-        <div class="mb-8 flex justify-between items-center gap-4">
+    <main class="p-6 md:p-8 max-w-[1440px] mx-auto">
+        <div class="mb-6 flex flex-wrap justify-between items-center gap-4">
             <div>
                 <h2 class="text-3xl font-bold text-gray-900">Student Directory</h2>
-                <p class="text-gray-500 mt-2">Manage all registered students in the system.</p>
+                <p class="text-gray-500 mt-1">View complete student profiles, class &amp; course batch enrollments, attendance, fees, and guardian details.</p>
             </div>
-            <button type="button" id="openAddModalBtn" class="bg-blue-600 text-white px-6 py-2 rounded-lg font-bold hover:bg-blue-700 transition flex items-center shadow-lg active:scale-95">
+            <button type="button" id="openAddModalBtn" class="bg-blue-600 text-white px-6 py-2.5 rounded-xl font-bold hover:bg-blue-700 transition flex items-center shadow-lg active:scale-95">
                 <i class="fa-solid fa-user-plus mr-2"></i> Add Student
             </button>
         </div>
 
-        <!-- Search and Filter -->
-        <div class="bg-white p-4 rounded-xl shadow-sm mb-6 flex flex-wrap gap-4 border border-gray-200">
-            <div class="flex-1 min-w-[300px] relative">
-                <i class="fa-solid fa-search absolute left-3 top-3 text-gray-400"></i>
-                <input type="text" id="searchInput" placeholder="Search by name, email or ID..." class="w-full pl-10 pr-4 py-2 border border-gray-200 rounded-lg focus:ring-2 focus:ring-blue-500 outline-none transition-all">
+        <!-- Summary KPI Strip -->
+        <div class="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-4 mb-6">
+            <div class="bg-white rounded-xl border border-gray-200 p-4 shadow-sm">
+                <p class="text-[11px] font-bold text-gray-400 uppercase tracking-wider">Total Students</p>
+                <p id="statTotalStudents" class="text-2xl font-black text-gray-900 mt-1">--</p>
             </div>
-            <div class="flex gap-2">
-                <select id="statusFilter" class="px-4 py-2 border border-gray-200 rounded-lg outline-none focus:ring-2 focus:ring-blue-500 transition-all cursor-pointer bg-white text-sm">
+            <div class="bg-white rounded-xl border border-gray-200 p-4 shadow-sm">
+                <p class="text-[11px] font-bold text-gray-400 uppercase tracking-wider">Active / Verified</p>
+                <p id="statActiveVerified" class="text-2xl font-black text-green-600 mt-1">--</p>
+            </div>
+            <div class="bg-white rounded-xl border border-gray-200 p-4 shadow-sm">
+                <p class="text-[11px] font-bold text-gray-400 uppercase tracking-wider">In Class</p>
+                <p id="statInClass" class="text-2xl font-black text-blue-600 mt-1">--</p>
+            </div>
+            <div class="bg-white rounded-xl border border-gray-200 p-4 shadow-sm">
+                <p class="text-[11px] font-bold text-gray-400 uppercase tracking-wider">In Course Batches</p>
+                <p id="statInCourses" class="text-2xl font-black text-indigo-600 mt-1">--</p>
+            </div>
+            <div class="bg-white rounded-xl border border-gray-200 p-4 shadow-sm col-span-2 sm:col-span-1">
+                <p class="text-[11px] font-bold text-gray-400 uppercase tracking-wider">Students With Dues</p>
+                <p id="statWithDues" class="text-2xl font-black text-amber-600 mt-1">--</p>
+            </div>
+        </div>
+
+        <!-- Search and Filter -->
+        <div class="bg-white p-4 rounded-xl shadow-sm mb-6 flex flex-wrap items-center gap-3 border border-gray-200">
+            <div class="flex-1 min-w-[260px] relative">
+                <i class="fa-solid fa-search absolute left-3 top-3 text-gray-400"></i>
+                <input type="text" id="searchInput" placeholder="Search name, email, ID, phone, class, course, batch, or parent..." class="w-full pl-10 pr-4 py-2 border border-gray-200 rounded-lg focus:ring-2 focus:ring-blue-500 outline-none transition-all text-sm">
+            </div>
+            <div class="flex flex-wrap gap-2">
+                <select id="statusFilter" class="px-3 py-2 border border-gray-200 rounded-lg outline-none focus:ring-2 focus:ring-blue-500 transition-all cursor-pointer bg-white text-sm">
                     <option value="">All Statuses</option>
                     <option value="active">Active</option>
                     <option value="inactive">Inactive</option>
                     <option value="suspended">Suspended</option>
                 </select>
-                <select id="verifyFilter" class="px-4 py-2 border border-gray-200 rounded-lg outline-none focus:ring-2 focus:ring-blue-500 transition-all cursor-pointer bg-white text-sm">
+                <select id="verifyFilter" class="px-3 py-2 border border-gray-200 rounded-lg outline-none focus:ring-2 focus:ring-blue-500 transition-all cursor-pointer bg-white text-sm">
                     <option value="">All Verification</option>
                     <option value="true">Verified Only</option>
                     <option value="false">Not Verified</option>
                 </select>
+                <select id="enrollmentFilter" class="px-3 py-2 border border-gray-200 rounded-lg outline-none focus:ring-2 focus:ring-blue-500 transition-all cursor-pointer bg-white text-sm">
+                    <option value="">All Enrollments</option>
+                    <option value="has_class">Enrolled in Class</option>
+                    <option value="has_courses">Enrolled in Courses</option>
+                    <option value="has_pending">Has Pending Request</option>
+                    <option value="unassigned">Unassigned (No Class/Course)</option>
+                </select>
+                <select id="feeFilter" class="px-3 py-2 border border-gray-200 rounded-lg outline-none focus:ring-2 focus:ring-blue-500 transition-all cursor-pointer bg-white text-sm">
+                    <option value="">All Fee Status</option>
+                    <option value="due">Pending Balance</option>
+                    <option value="overdue">Overdue Fees</option>
+                    <option value="clear">All Clear</option>
+                </select>
             </div>
+            <div id="resultCountBadge" class="text-xs font-semibold text-gray-500 ml-auto whitespace-nowrap"></div>
         </div>
 
         <!-- Student Table -->
@@ -51,16 +89,18 @@
                 <table class="w-full text-left border-collapse">
                     <thead class="bg-gray-50 border-b border-gray-200">
                         <tr>
-                            <th class="px-6 py-4 text-xs font-bold text-gray-500 uppercase tracking-wider">Student</th>
-                            <th class="px-6 py-4 text-xs font-bold text-gray-500 uppercase tracking-wider">Class</th>
-                            <th class="px-6 py-4 text-xs font-bold text-gray-500 uppercase tracking-wider">Parent</th>
-                            <th class="px-6 py-4 text-xs font-bold text-gray-500 uppercase tracking-wider">Status</th>
-                            <th class="px-6 py-4 text-xs font-bold text-gray-500 uppercase tracking-wider text-right">Actions</th>
+                            <th class="px-5 py-4 text-xs font-bold text-gray-500 uppercase tracking-wider">Student &amp; Contact</th>
+                            <th class="px-5 py-4 text-xs font-bold text-gray-500 uppercase tracking-wider">Class &amp; Batch</th>
+                            <th class="px-5 py-4 text-xs font-bold text-gray-500 uppercase tracking-wider">Courses &amp; Batches</th>
+                            <th class="px-5 py-4 text-xs font-bold text-gray-500 uppercase tracking-wider">Parent / Guardian</th>
+                            <th class="px-5 py-4 text-xs font-bold text-gray-500 uppercase tracking-wider">Attendance &amp; Fees</th>
+                            <th class="px-5 py-4 text-xs font-bold text-gray-500 uppercase tracking-wider">Status</th>
+                            <th class="px-5 py-4 text-xs font-bold text-gray-500 uppercase tracking-wider text-right">Actions</th>
                         </tr>
                     </thead>
                     <tbody id="studentTableBody" class="divide-y divide-gray-100">
                         <tr>
-                            <td colspan="5" class="px-6 py-10 text-center text-gray-400 italic">
+                            <td colspan="7" class="px-6 py-10 text-center text-gray-400 italic">
                                 Initializing directory...
                             </td>
                         </tr>
@@ -69,6 +109,38 @@
             </div>
         </div>
     </main>
+
+    <!-- View Full Details Modal -->
+    <div id="viewStudentModal" data-modal-backdrop
+         class="fixed inset-0 bg-black/50 hidden z-50 items-center justify-center p-4 overflow-y-auto"
+         aria-hidden="true" role="dialog" aria-modal="true">
+        <div class="bg-white rounded-2xl shadow-2xl w-full max-w-3xl overflow-hidden my-auto" data-modal-panel>
+            <div class="p-6 bg-gradient-to-r from-slate-900 to-blue-900 text-white flex justify-between items-start gap-4">
+                <div class="flex items-center gap-4 min-w-0">
+                    <div id="detailAvatar" class="w-14 h-14 rounded-2xl bg-white/15 border border-white/25 flex items-center justify-center text-2xl font-black shrink-0">?</div>
+                    <div class="min-w-0">
+                        <h3 id="detailName" class="text-xl font-bold truncate">Student Details</h3>
+                        <div id="detailHeaderBadges" class="flex flex-wrap items-center gap-2 mt-1.5"></div>
+                    </div>
+                </div>
+                <button type="button" data-close-modal="viewStudentModal" class="hover:text-gray-200 text-2xl leading-none transition-transform hover:rotate-90 shrink-0" aria-label="Close student details modal">&times;</button>
+            </div>
+            <div id="detailModalBody" class="p-6 space-y-5 max-h-[75vh] overflow-y-auto bg-gray-50/70"></div>
+            <div class="px-6 py-4 bg-white border-t border-gray-200 flex flex-wrap justify-between items-center gap-3">
+                <div class="flex flex-wrap gap-2">
+                    <a id="detailOversightLink" href="#" class="px-4 py-2 rounded-lg bg-emerald-600 text-white text-sm font-bold hover:bg-emerald-700 transition inline-flex items-center gap-2">
+                        <i class="fa-solid fa-chart-line"></i> Oversight Dashboard
+                    </a>
+                    <button type="button" id="detailEditBtn" class="px-4 py-2 rounded-lg bg-indigo-600 text-white text-sm font-bold hover:bg-indigo-700 transition inline-flex items-center gap-2">
+                        <i class="fa-solid fa-pen-to-square"></i> Edit Profile
+                    </button>
+                </div>
+                <button type="button" data-close-modal="viewStudentModal" class="px-4 py-2 rounded-lg border border-gray-300 text-sm font-bold text-gray-700 hover:bg-gray-100 transition">
+                    Close
+                </button>
+            </div>
+        </div>
+    </div>
 
     <!-- Add Modal -->
     <div id="addStudentModal" data-modal-backdrop
@@ -97,13 +169,35 @@
                         <label for="addPhone" class="block text-xs font-bold text-gray-500 uppercase mb-1">Phone Number</label>
                         <input id="addPhone" type="text" name="phoneNumber" required class="w-full px-4 py-2 border border-gray-200 rounded-lg outline-none focus:ring-2 focus:ring-blue-500 transition-all">
                     </div>
-                    <div class="md:col-span-2">
+                    <div>
                         <label for="addGender" class="block text-xs font-bold text-gray-500 uppercase mb-1">Gender</label>
                         <select id="addGender" name="gender" class="w-full px-4 py-2 border border-gray-200 rounded-lg outline-none focus:ring-2 focus:ring-blue-500 transition-all cursor-pointer bg-white">
                             <option value="male">Male</option>
                             <option value="female">Female</option>
                             <option value="other">Other</option>
                         </select>
+                    </div>
+                    <div>
+                        <label for="addDob" class="block text-xs font-bold text-gray-500 uppercase mb-1">Date of Birth</label>
+                        <input id="addDob" type="date" name="dateOfBirth" class="w-full px-4 py-2 border border-gray-200 rounded-lg outline-none focus:ring-2 focus:ring-blue-500 transition-all">
+                    </div>
+                    <div>
+                        <label for="addBloodGroup" class="block text-xs font-bold text-gray-500 uppercase mb-1">Blood Group</label>
+                        <select id="addBloodGroup" name="bloodGroup" class="w-full px-4 py-2 border border-gray-200 rounded-lg outline-none focus:ring-2 focus:ring-blue-500 transition-all cursor-pointer bg-white">
+                            <option value="">Select (Optional)</option>
+                            <option value="A+">A+</option>
+                            <option value="A-">A-</option>
+                            <option value="B+">B+</option>
+                            <option value="B-">B-</option>
+                            <option value="AB+">AB+</option>
+                            <option value="AB-">AB-</option>
+                            <option value="O+">O+</option>
+                            <option value="O-">O-</option>
+                        </select>
+                    </div>
+                    <div>
+                        <label for="addStudentId" class="block text-xs font-bold text-gray-500 uppercase mb-1">Student ID (Optional)</label>
+                        <input id="addStudentId" type="text" name="studentId" placeholder="e.g. MIFL-2026-001" class="w-full px-4 py-2 border border-gray-200 rounded-lg outline-none focus:ring-2 focus:ring-blue-500 transition-all">
                     </div>
                 </div>
                 <div>
@@ -152,7 +246,38 @@
                         <label for="editPhone" class="block text-xs font-bold text-gray-500 uppercase mb-1">Phone Number</label>
                         <input id="editPhone" type="text" name="phoneNumber" class="w-full px-4 py-2 border border-gray-200 rounded-lg outline-none focus:ring-2 focus:ring-indigo-500 transition-all">
                     </div>
-                    <div class="md:col-span-2">
+                    <div>
+                        <label for="editStudentId" class="block text-xs font-bold text-gray-500 uppercase mb-1">Student ID</label>
+                        <input id="editStudentId" type="text" name="studentId" placeholder="Optional custom ID" class="w-full px-4 py-2 border border-gray-200 rounded-lg outline-none focus:ring-2 focus:ring-indigo-500 transition-all">
+                    </div>
+                    <div>
+                        <label for="editGender" class="block text-xs font-bold text-gray-500 uppercase mb-1">Gender</label>
+                        <select id="editGender" name="gender" class="w-full px-4 py-2 border border-gray-200 rounded-lg outline-none focus:ring-2 focus:ring-indigo-500 transition-all cursor-pointer bg-white">
+                            <option value="">Not Specified</option>
+                            <option value="male">Male</option>
+                            <option value="female">Female</option>
+                            <option value="other">Other</option>
+                        </select>
+                    </div>
+                    <div>
+                        <label for="editDob" class="block text-xs font-bold text-gray-500 uppercase mb-1">Date of Birth</label>
+                        <input id="editDob" type="date" name="dateOfBirth" class="w-full px-4 py-2 border border-gray-200 rounded-lg outline-none focus:ring-2 focus:ring-indigo-500 transition-all">
+                    </div>
+                    <div>
+                        <label for="editBloodGroup" class="block text-xs font-bold text-gray-500 uppercase mb-1">Blood Group</label>
+                        <select id="editBloodGroup" name="bloodGroup" class="w-full px-4 py-2 border border-gray-200 rounded-lg outline-none focus:ring-2 focus:ring-indigo-500 transition-all cursor-pointer bg-white">
+                            <option value="">Not Specified</option>
+                            <option value="A+">A+</option>
+                            <option value="A-">A-</option>
+                            <option value="B+">B+</option>
+                            <option value="B-">B-</option>
+                            <option value="AB+">AB+</option>
+                            <option value="AB-">AB-</option>
+                            <option value="O+">O+</option>
+                            <option value="O-">O-</option>
+                        </select>
+                    </div>
+                    <div>
                         <label for="editStatus" class="block text-xs font-bold text-gray-500 uppercase mb-1">Account Status</label>
                         <select id="editStatus" name="status" class="w-full px-4 py-2 border border-gray-200 rounded-lg outline-none focus:ring-2 focus:ring-indigo-500 transition-all cursor-pointer bg-white">
                             <option value="active">Active</option>
@@ -160,10 +285,22 @@
                             <option value="suspended">Suspended</option>
                         </select>
                     </div>
+                    <div>
+                        <label for="editParentName" class="block text-xs font-bold text-gray-500 uppercase mb-1">Guardian Name (Fallback)</label>
+                        <input id="editParentName" type="text" name="parentName" class="w-full px-4 py-2 border border-gray-200 rounded-lg outline-none focus:ring-2 focus:ring-indigo-500 transition-all">
+                    </div>
+                    <div>
+                        <label for="editParentContact" class="block text-xs font-bold text-gray-500 uppercase mb-1">Guardian Contact (Fallback)</label>
+                        <input id="editParentContact" type="text" name="parentContact" class="w-full px-4 py-2 border border-gray-200 rounded-lg outline-none focus:ring-2 focus:ring-indigo-500 transition-all">
+                    </div>
                 </div>
                 <div>
                     <label for="editAddress" class="block text-xs font-bold text-gray-500 uppercase mb-1">Address</label>
                     <textarea id="editAddress" name="address" class="w-full px-4 py-2 border border-gray-200 rounded-lg outline-none h-20 focus:ring-2 focus:ring-indigo-500 transition-all"></textarea>
+                </div>
+                <div class="flex items-center gap-2 pt-2 border-t border-gray-100">
+                    <input type="checkbox" name="isEmailVerified" id="editVerified" class="w-4 h-4 text-indigo-600 rounded cursor-pointer">
+                    <label for="editVerified" class="text-sm text-gray-600 cursor-pointer select-none font-medium">Email Verified</label>
                 </div>
                 <div class="pt-4">
                     <button type="submit" class="w-full bg-indigo-600 text-white py-3.5 rounded-xl font-bold hover:bg-indigo-700 transition shadow-md active:scale-[0.98] tracking-wide">
@@ -215,11 +352,30 @@
         const searchInput = document.getElementById('searchInput');
         const statusFilter = document.getElementById('statusFilter');
         const verifyFilter = document.getElementById('verifyFilter');
+        const enrollmentFilter = document.getElementById('enrollmentFilter');
+        const feeFilter = document.getElementById('feeFilter');
+        const resultCountBadge = document.getElementById('resultCountBadge');
         const confirmDeleteBtn = document.getElementById('confirmDeleteBtn');
         const openAddModalBtn = document.getElementById('openAddModalBtn');
 
+        // Summary Stat Elements
+        const statTotalStudents = document.getElementById('statTotalStudents');
+        const statActiveVerified = document.getElementById('statActiveVerified');
+        const statInClass = document.getElementById('statInClass');
+        const statInCourses = document.getElementById('statInCourses');
+        const statWithDues = document.getElementById('statWithDues');
+
+        // Detail Modal Elements
+        const detailAvatar = document.getElementById('detailAvatar');
+        const detailName = document.getElementById('detailName');
+        const detailHeaderBadges = document.getElementById('detailHeaderBadges');
+        const detailModalBody = document.getElementById('detailModalBody');
+        const detailOversightLink = document.getElementById('detailOversightLink');
+        const detailEditBtn = document.getElementById('detailEditBtn');
+
         let allStudents = [];
         let studentToDeleteId = null;
+        let viewingStudentId = null;
 
         /**
          * UTILITIES
@@ -240,6 +396,31 @@
             return 'N/A';
         };
 
+        const formatDate = (iso) => {
+            if (!iso) return 'Not provided';
+            const d = new Date(iso);
+            if (Number.isNaN(d.getTime())) return 'Not provided';
+            return d.toLocaleDateString(undefined, { year: 'numeric', month: 'short', day: 'numeric' });
+        };
+
+        const toDateInputValue = (iso) => {
+            if (!iso) return '';
+            const d = new Date(iso);
+            if (Number.isNaN(d.getTime())) return '';
+            return d.toISOString().slice(0, 10);
+        };
+
+        const formatCurrency = (amount) => {
+            const num = Number(amount || 0);
+            return `PKR ${num.toLocaleString(undefined, { maximumFractionDigits: 2 })}`;
+        };
+
+        const capitalize = (val) => {
+            const str = String(val || '').trim();
+            if (!str) return 'Not specified';
+            return str.charAt(0).toUpperCase() + str.slice(1);
+        };
+
         /**
          * MODAL ACTIONS
          */
@@ -256,6 +437,7 @@
             if (id === 'addStudentModal' && addForm) addForm.reset();
             if (id === 'editStudentModal' && editForm) editForm.reset();
             if (id === 'deleteStudentModal') studentToDeleteId = null;
+            if (id === 'viewStudentModal') viewingStudentId = null;
         };
 
         const setModalVisible = (id, visible) => {
@@ -266,6 +448,223 @@
             modal.classList.toggle('flex', visible);
             modal.setAttribute('aria-hidden', visible ? 'false' : 'true');
             document.body.classList.toggle('overflow-hidden', visible);
+        };
+
+        const openViewModal = (id) => {
+            const studentIdNormalized = normalizeId(id);
+            const student = allStudents.find(u => normalizeId(u?._id) === studentIdNormalized);
+            if (!student) {
+                showToast('Student data not found in local state', 'error');
+                return;
+            }
+
+            viewingStudentId = studentIdNormalized;
+            const initial = (student.name || '?').charAt(0).toUpperCase();
+            const isVerified = student.isEmailVerified === true;
+            const status = student.status || 'inactive';
+            const statusBadgeClass = status === 'active'
+                ? 'bg-emerald-500/20 text-emerald-100 border-emerald-400/40'
+                : status === 'suspended'
+                    ? 'bg-amber-500/20 text-amber-100 border-amber-400/40'
+                    : 'bg-red-500/20 text-red-100 border-red-400/40';
+
+            detailAvatar.textContent = initial;
+            detailName.textContent = student.name || 'Unnamed Student';
+            detailHeaderBadges.innerHTML = `
+                <span class="px-2 py-0.5 rounded-md text-[11px] font-mono font-bold bg-white/15 border border-white/20">ID: ${escapeHtml(safeStudentShortId(student))}</span>
+                <span class="px-2 py-0.5 rounded-md text-[11px] font-bold uppercase border ${statusBadgeClass}">${escapeHtml(status)}</span>
+                <span class="px-2 py-0.5 rounded-md text-[11px] font-bold border ${isVerified ? 'bg-green-500/20 text-green-100 border-green-400/40' : 'bg-white/10 text-gray-200 border-white/20'}">
+                    <i class="fa-solid ${isVerified ? 'fa-circle-check' : 'fa-clock'} mr-1"></i>${isVerified ? 'Email Verified' : 'Unverified Email'}
+                </span>
+                <span class="text-xs text-blue-100/90">Joined ${escapeHtml(formatDate(student.createdAt))}</span>
+            `;
+
+            const enrolledCourses = Array.isArray(student.enrolledCourses) ? student.enrolledCourses : [];
+            const pendingRequests = Array.isArray(student.pendingRequests) ? student.pendingRequests : [];
+            const fee = student.feeSummary || { totalVouchers: 0, unpaidCount: 0, overdueCount: 0, totalDue: 0 };
+            const att = student.attendanceSummary || { total: 0, present: 0, absent: 0, late: 0, excused: 0, percentage: null };
+            const ec = student.emergencyContact || {};
+            const hasEmergency = Boolean(ec.name || ec.relationship || ec.phoneNumber);
+
+            const coursesHtml = enrolledCourses.length > 0
+                ? `<div class="space-y-2">${enrolledCourses.map((c) => `
+                    <div class="flex flex-wrap items-center justify-between gap-2 p-2.5 rounded-lg bg-indigo-50/70 border border-indigo-100">
+                        <div>
+                            <div class="text-sm font-bold text-gray-900">${escapeHtml(c.title || 'Course')}</div>
+                            ${c.code ? `<div class="text-[11px] font-mono text-gray-500">${escapeHtml(c.code)}</div>` : ''}
+                        </div>
+                        <span class="inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-xs font-bold ${c.batchName ? 'bg-indigo-600 text-white' : 'bg-amber-100 text-amber-800 border border-amber-200'}">
+                            <i class="fa-solid fa-layer-group text-[10px]"></i>
+                            ${escapeHtml(c.batchName || 'No Batch Assigned')}
+                        </span>
+                    </div>
+                `).join('')}</div>`
+                : '<p class="text-sm text-gray-400 italic">Not enrolled in any course batches yet.</p>';
+
+            const pendingHtml = pendingRequests.length > 0
+                ? `<div class="mt-3 pt-3 border-t border-gray-100">
+                    <div class="flex items-center justify-between mb-2">
+                        <span class="text-xs font-bold uppercase tracking-wider text-amber-700">Pending Enrollment Requests (${pendingRequests.length})</span>
+                        <a href="/protected/admin/enrollment-requests.html" class="text-xs font-bold text-blue-600 hover:underline">Review Requests &rarr;</a>
+                    </div>
+                    <div class="space-y-1.5">${pendingRequests.map((req) => `
+                        <div class="flex flex-wrap items-center justify-between gap-2 px-3 py-2 rounded-lg bg-amber-50 border border-amber-200 text-xs">
+                            <span class="font-semibold text-gray-800">${escapeHtml(req.targetType)}: ${escapeHtml(req.targetName)}</span>
+                            <span class="font-bold text-amber-800">${escapeHtml(req.batchName ? `Batch: ${req.batchName}` : 'Pending Approval')}</span>
+                        </div>
+                    `).join('')}</div>
+                </div>`
+                : '';
+
+            detailModalBody.innerHTML = `
+                <!-- Personal & Contact Info -->
+                <section class="bg-white rounded-xl border border-gray-200 p-4 shadow-sm">
+                    <h4 class="text-xs font-black text-gray-400 uppercase tracking-wider mb-3 flex items-center gap-2">
+                        <i class="fa-solid fa-id-card text-blue-500"></i> Personal &amp; Contact Information
+                    </h4>
+                    <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3 text-sm">
+                        <div>
+                            <div class="text-[11px] font-bold text-gray-400 uppercase">Email</div>
+                            <div class="font-semibold text-gray-800 break-all">${escapeHtml(student.email || 'N/A')}</div>
+                        </div>
+                        <div>
+                            <div class="text-[11px] font-bold text-gray-400 uppercase">Phone Number</div>
+                            <div class="font-semibold text-gray-800">${escapeHtml(student.phoneNumber || 'Not provided')}</div>
+                        </div>
+                        <div>
+                            <div class="text-[11px] font-bold text-gray-400 uppercase">Gender</div>
+                            <div class="font-semibold text-gray-800">${escapeHtml(capitalize(student.gender))}</div>
+                        </div>
+                        <div>
+                            <div class="text-[11px] font-bold text-gray-400 uppercase">Date of Birth</div>
+                            <div class="font-semibold text-gray-800">${escapeHtml(formatDate(student.dateOfBirth))}</div>
+                        </div>
+                        <div>
+                            <div class="text-[11px] font-bold text-gray-400 uppercase">Blood Group</div>
+                            <div class="font-semibold text-gray-800">${escapeHtml(student.bloodGroup || 'Not specified')}</div>
+                        </div>
+                        <div>
+                            <div class="text-[11px] font-bold text-gray-400 uppercase">Last Updated</div>
+                            <div class="font-semibold text-gray-800">${escapeHtml(formatDate(student.updatedAt))}</div>
+                        </div>
+                        <div class="sm:col-span-2 lg:col-span-3 pt-2 border-t border-gray-100">
+                            <div class="text-[11px] font-bold text-gray-400 uppercase">Address</div>
+                            <div class="font-medium text-gray-700">${escapeHtml(student.address || 'Not provided')}</div>
+                        </div>
+                    </div>
+                </section>
+
+                <!-- Academic Enrollments -->
+                <section class="bg-white rounded-xl border border-gray-200 p-4 shadow-sm">
+                    <h4 class="text-xs font-black text-gray-400 uppercase tracking-wider mb-3 flex items-center gap-2">
+                        <i class="fa-solid fa-graduation-cap text-indigo-500"></i> Academic Enrollments
+                    </h4>
+                    <div class="mb-4 p-3 rounded-lg bg-blue-50/70 border border-blue-100 flex flex-wrap items-center justify-between gap-2">
+                        <div>
+                            <div class="text-[11px] font-bold text-blue-600 uppercase">Current Class</div>
+                            <div class="text-sm font-bold text-gray-900">
+                                ${escapeHtml(student.currentClass?.name || 'Not Enrolled in a Class')}
+                                ${student.currentClass?.gradeLevel ? `<span class="text-xs font-semibold text-gray-500 ml-1">(Grade ${escapeHtml(student.currentClass.gradeLevel)})</span>` : ''}
+                            </div>
+                        </div>
+                        ${student.classBatchName ? `
+                            <span class="inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-xs font-bold bg-blue-600 text-white">
+                                <i class="fa-solid fa-users text-[10px]"></i> Batch: ${escapeHtml(student.classBatchName)}
+                            </span>
+                        ` : student.currentClass ? '<span class="text-xs text-gray-500 italic">No class batch assigned</span>' : ''}
+                    </div>
+                    <div>
+                        <div class="text-[11px] font-bold text-gray-400 uppercase mb-2">Enrolled Courses &amp; Batches (${enrolledCourses.length})</div>
+                        ${coursesHtml}
+                    </div>
+                    ${pendingHtml}
+                </section>
+
+                <!-- Attendance & Financial Snapshot -->
+                <div class="grid grid-cols-1 md:grid-cols-2 gap-4">
+                    <section class="bg-white rounded-xl border border-gray-200 p-4 shadow-sm">
+                        <h4 class="text-xs font-black text-gray-400 uppercase tracking-wider mb-3 flex items-center gap-2">
+                            <i class="fa-solid fa-calendar-check text-emerald-500"></i> Attendance Overview
+                        </h4>
+                        ${att.total > 0 ? `
+                            <div class="flex items-baseline justify-between mb-3">
+                                <span class="text-3xl font-black ${att.percentage >= 75 ? 'text-emerald-600' : att.percentage >= 50 ? 'text-amber-600' : 'text-red-600'}">${att.percentage}%</span>
+                                <span class="text-xs text-gray-500 font-semibold">${att.total} total sessions</span>
+                            </div>
+                            <div class="grid grid-cols-4 gap-2 text-center text-xs">
+                                <div class="p-2 rounded-lg bg-emerald-50 border border-emerald-100">
+                                    <div class="font-black text-emerald-700">${att.present}</div>
+                                    <div class="text-[10px] text-emerald-600 uppercase font-bold">Present</div>
+                                </div>
+                                <div class="p-2 rounded-lg bg-red-50 border border-red-100">
+                                    <div class="font-black text-red-700">${att.absent}</div>
+                                    <div class="text-[10px] text-red-600 uppercase font-bold">Absent</div>
+                                </div>
+                                <div class="p-2 rounded-lg bg-amber-50 border border-amber-100">
+                                    <div class="font-black text-amber-700">${att.late}</div>
+                                    <div class="text-[10px] text-amber-600 uppercase font-bold">Late</div>
+                                </div>
+                                <div class="p-2 rounded-lg bg-blue-50 border border-blue-100">
+                                    <div class="font-black text-blue-700">${att.excused || 0}</div>
+                                    <div class="text-[10px] text-blue-600 uppercase font-bold">Excused</div>
+                                </div>
+                            </div>
+                        ` : '<p class="text-sm text-gray-400 italic">No attendance records logged yet.</p>'}
+                    </section>
+
+                    <section class="bg-white rounded-xl border border-gray-200 p-4 shadow-sm">
+                        <h4 class="text-xs font-black text-gray-400 uppercase tracking-wider mb-3 flex items-center gap-2">
+                            <i class="fa-solid fa-money-bill-wave text-amber-500"></i> Fee Snapshot
+                        </h4>
+                        <div class="flex items-baseline justify-between mb-3">
+                            <span class="text-2xl font-black ${fee.totalDue > 0 ? (fee.overdueCount > 0 ? 'text-red-600' : 'text-amber-600') : 'text-emerald-600'}">
+                                ${fee.totalDue > 0 ? escapeHtml(formatCurrency(fee.totalDue)) : 'All Clear'}
+                            </span>
+                            <span class="text-xs text-gray-500 font-semibold">${fee.totalVouchers} voucher(s)</span>
+                        </div>
+                        <div class="grid grid-cols-2 gap-2 text-xs">
+                            <div class="p-2 rounded-lg bg-gray-50 border border-gray-200">
+                                <div class="text-[10px] text-gray-400 uppercase font-bold">Unpaid / Partial</div>
+                                <div class="font-black text-gray-800 mt-0.5">${fee.unpaidCount}</div>
+                            </div>
+                            <div class="p-2 rounded-lg ${fee.overdueCount > 0 ? 'bg-red-50 border-red-200' : 'bg-gray-50 border-gray-200'} border">
+                                <div class="text-[10px] ${fee.overdueCount > 0 ? 'text-red-500' : 'text-gray-400'} uppercase font-bold">Overdue</div>
+                                <div class="font-black ${fee.overdueCount > 0 ? 'text-red-700' : 'text-gray-800'} mt-0.5">${fee.overdueCount}</div>
+                            </div>
+                        </div>
+                    </section>
+                </div>
+
+                <!-- Guardian & Emergency Contact -->
+                <section class="bg-white rounded-xl border border-gray-200 p-4 shadow-sm">
+                    <h4 class="text-xs font-black text-gray-400 uppercase tracking-wider mb-3 flex items-center gap-2">
+                        <i class="fa-solid fa-user-shield text-purple-500"></i> Parent / Guardian &amp; Emergency Contact
+                    </h4>
+                    <div class="grid grid-cols-1 md:grid-cols-2 gap-4 text-sm">
+                        <div class="p-3 rounded-lg bg-gray-50 border border-gray-200">
+                            <div class="text-[11px] font-bold text-gray-400 uppercase mb-1">Linked Parent Account</div>
+                            ${student.parent ? `
+                                <div class="font-bold text-gray-900">${escapeHtml(student.parent.name || 'Linked Parent')}</div>
+                                <div class="text-xs text-gray-600 mt-0.5">${escapeHtml(student.parent.email || '')}</div>
+                                ${student.parent.phoneNumber ? `<div class="text-xs text-gray-600 mt-0.5"><i class="fa-solid fa-phone mr-1 text-gray-400"></i>${escapeHtml(student.parent.phoneNumber)}</div>` : ''}
+                            ` : `
+                                <div class="font-semibold text-gray-700">${escapeHtml(student.parentName || 'No parent account linked')}</div>
+                                ${student.parentContact ? `<div class="text-xs text-gray-500 mt-0.5">${escapeHtml(student.parentContact)}</div>` : ''}
+                            `}
+                        </div>
+                        <div class="p-3 rounded-lg bg-gray-50 border border-gray-200">
+                            <div class="text-[11px] font-bold text-gray-400 uppercase mb-1">Emergency Contact</div>
+                            ${hasEmergency ? `
+                                <div class="font-bold text-gray-900">${escapeHtml(ec.name || 'Not specified')}${ec.relationship ? ` <span class="text-xs font-normal text-gray-500">(${escapeHtml(ec.relationship)})</span>` : ''}</div>
+                                <div class="text-xs text-gray-600 mt-0.5">${escapeHtml(ec.phoneNumber || 'No phone provided')}</div>
+                            ` : '<div class="text-xs text-gray-400 italic">No emergency contact recorded.</div>'}
+                        </div>
+                    </div>
+                </section>
+            `;
+
+            detailOversightLink.href = `/protected/admin/oversight/student.html?id=${encodeURIComponent(studentIdNormalized)}`;
+            setModalVisible('viewStudentModal', true);
         };
 
         const openEditModal = (id) => {
@@ -283,8 +682,16 @@
             editForm.elements.name.value = student.name || '';
             editForm.elements.email.value = student.email || '';
             editForm.elements.phoneNumber.value = student.phoneNumber || '';
+            editForm.elements.studentId.value = student.studentId || '';
+            editForm.elements.gender.value = student.gender || '';
+            editForm.elements.dateOfBirth.value = toDateInputValue(student.dateOfBirth);
+            editForm.elements.bloodGroup.value = student.bloodGroup || '';
             editForm.elements.status.value = student.status || 'active';
+            editForm.elements.parentName.value = student.parentName || '';
+            editForm.elements.parentContact.value = student.parentContact || '';
             editForm.elements.address.value = student.address || '';
+            const editVerifiedEl = editForm.querySelector('[name="isEmailVerified"]');
+            if (editVerifiedEl) editVerifiedEl.checked = student.isEmailVerified === true;
             if (editForm.elements.password) editForm.elements.password.value = '';
 
             setModalVisible('editStudentModal', true);
@@ -320,12 +727,27 @@
          * DATA FETCHING & RENDERING
          */
 
+        const updateStats = () => {
+            const total = allStudents.length;
+            const activeCount = allStudents.filter(s => s?.status === 'active').length;
+            const verifiedCount = allStudents.filter(s => s?.isEmailVerified === true).length;
+            const inClassCount = allStudents.filter(s => Boolean(s?.currentClass)).length;
+            const inCoursesCount = allStudents.filter(s => Array.isArray(s?.enrolledCourses) && s.enrolledCourses.length > 0).length;
+            const withDuesCount = allStudents.filter(s => (s?.feeSummary?.totalDue || 0) > 0).length;
+
+            statTotalStudents.textContent = String(total);
+            statActiveVerified.textContent = `${activeCount} / ${verifiedCount}`;
+            statInClass.textContent = String(inClassCount);
+            statInCourses.textContent = String(inCoursesCount);
+            statWithDues.textContent = String(withDuesCount);
+        };
+
         const fetchStudents = async () => {
             try {
                 // Show loading state
                 tableBody.innerHTML = `
                     <tr>
-                        <td colspan="5" class="px-6 py-20 text-center">
+                        <td colspan="7" class="px-6 py-20 text-center">
                             <div class="flex flex-col items-center gap-3">
                                 <div class="w-10 h-10 border-4 border-blue-600 border-t-transparent rounded-full animate-spin"></div>
                                 <span class="text-gray-400 font-medium">Refreshing student directory...</span>
@@ -334,13 +756,14 @@
                     </tr>
                 `;
 
-                const res = await fetch('/api/admin/users?role=student');
+                const res = await fetch('/api/admin/users?role=student&details=true');
                 const data = await res.json();
                 allStudents = Array.isArray(data.users) ? data.users : [];
+                updateStats();
                 filterAndRender();
             } catch (err) {
                 console.error('Fetch error:', err);
-                tableBody.innerHTML = '<tr><td colspan="5" class="px-6 py-16 text-center text-red-500 font-bold uppercase tracking-widest text-xs">Offline: Check Server Connection</td></tr>';
+                tableBody.innerHTML = '<tr><td colspan="7" class="px-6 py-16 text-center text-red-500 font-bold uppercase tracking-widest text-xs">Offline: Check Server Connection</td></tr>';
             }
         };
 
@@ -348,97 +771,188 @@
             const searchTerm = (searchInput?.value || '').toLowerCase().trim();
             const statusTerm = statusFilter?.value || '';
             const verifyTerm = verifyFilter?.value || '';
+            const enrollmentTerm = enrollmentFilter?.value || '';
+            const feeTerm = feeFilter?.value || '';
 
             const filtered = allStudents.filter(s => {
-                const name = (s?.name || '').toLowerCase();
-                const email = (s?.email || '').toLowerCase();
-                const sId = (s?.studentId || '').toLowerCase();
-                const rawId = normalizeId(s?._id).toLowerCase();
+                const courses = Array.isArray(s?.enrolledCourses) ? s.enrolledCourses : [];
+                const pending = Array.isArray(s?.pendingRequests) ? s.pendingRequests : [];
+                const fee = s?.feeSummary || { totalDue: 0, overdueCount: 0 };
 
-                const matchesSearch = name.includes(searchTerm) || email.includes(searchTerm) || sId.includes(searchTerm) || rawId.includes(searchTerm);
+                const searchableParts = [
+                    s?.name,
+                    s?.email,
+                    s?.studentId,
+                    normalizeId(s?._id),
+                    s?.phoneNumber,
+                    s?.address,
+                    s?.currentClass?.name,
+                    s?.classBatchName,
+                    s?.parent?.name,
+                    s?.parent?.email,
+                    s?.parent?.phoneNumber,
+                    s?.parentName,
+                    s?.parentContact,
+                    ...courses.flatMap(c => [c?.title, c?.code, c?.batchName]),
+                ].filter(Boolean).join(' ').toLowerCase();
+
+                const matchesSearch = !searchTerm || searchableParts.includes(searchTerm);
                 const matchesStatus = !statusTerm || s?.status === statusTerm;
-                
+
                 let matchesVerify = true;
                 if (verifyTerm === 'true') matchesVerify = s?.isEmailVerified === true;
                 if (verifyTerm === 'false') matchesVerify = s?.isEmailVerified === false;
 
-                return matchesSearch && matchesStatus && matchesVerify;
+                let matchesEnrollment = true;
+                if (enrollmentTerm === 'has_class') matchesEnrollment = Boolean(s?.currentClass);
+                if (enrollmentTerm === 'has_courses') matchesEnrollment = courses.length > 0;
+                if (enrollmentTerm === 'has_pending') matchesEnrollment = pending.length > 0;
+                if (enrollmentTerm === 'unassigned') matchesEnrollment = !s?.currentClass && courses.length === 0;
+
+                let matchesFee = true;
+                if (feeTerm === 'due') matchesFee = (fee.totalDue || 0) > 0;
+                if (feeTerm === 'overdue') matchesFee = (fee.overdueCount || 0) > 0;
+                if (feeTerm === 'clear') matchesFee = (fee.totalDue || 0) <= 0;
+
+                return matchesSearch && matchesStatus && matchesVerify && matchesEnrollment && matchesFee;
             });
+
+            if (resultCountBadge) {
+                resultCountBadge.textContent = `Showing ${filtered.length} of ${allStudents.length}`;
+            }
 
             renderStudents(filtered);
         };
 
         const renderStudents = (students) => {
             if (!students.length) {
-                tableBody.innerHTML = '<tr><td colspan="5" class="text-center py-24 text-gray-400 font-medium italic border-b border-gray-100">No matching student records found</td></tr>';
+                tableBody.innerHTML = '<tr><td colspan="7" class="text-center py-24 text-gray-400 font-medium italic border-b border-gray-100">No matching student records found</td></tr>';
                 return;
             }
 
             tableBody.innerHTML = students.map(s => {
                 const className = s?.currentClass?.name || 'Not Enrolled';
                 const classGrade = s?.currentClass?.gradeLevel ? 'Grade ' + s?.currentClass?.gradeLevel : '';
+                const classBatchName = s?.classBatchName || '';
                 const parentName = s?.parent?.name || s?.parentName || 'Unlinked';
-                const parentEmail = s?.parent?.email || s?.parentContact || '';
+                const parentEmail = s?.parent?.email || '';
+                const parentPhone = s?.parent?.phoneNumber || s?.parentContact || '';
                 const id = normalizeId(s?._id);
                 const isVerified = s?.isEmailVerified === true;
+                const courses = Array.isArray(s?.enrolledCourses) ? s.enrolledCourses : [];
+                const pending = Array.isArray(s?.pendingRequests) ? s.pendingRequests : [];
+                const fee = s?.feeSummary || { totalVouchers: 0, unpaidCount: 0, overdueCount: 0, totalDue: 0 };
+                const att = s?.attendanceSummary || { total: 0, present: 0, percentage: null };
+
+                const coursesCellHtml = courses.length > 0
+                    ? `<div class="flex flex-wrap gap-1.5 max-w-[240px]">${courses.slice(0, 3).map(c => `
+                        <span class="inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[11px] font-semibold bg-indigo-50 text-indigo-800 border border-indigo-200" title="${escapeHtml(c.title)}${c.batchName ? ' — ' + escapeHtml(c.batchName) : ''}">
+                            <span class="truncate max-w-[115px]">${escapeHtml(c.title || 'Course')}</span>
+                            ${c.batchName ? `<span class="px-1 py-0.2 rounded bg-indigo-600 text-white text-[9px] font-bold shrink-0">${escapeHtml(c.batchName)}</span>` : ''}
+                        </span>
+                    `).join('')}${courses.length > 3 ? `<span class="text-[10px] font-bold text-indigo-600">+${courses.length - 3} more</span>` : ''}</div>`
+                    : '<span class="text-xs text-gray-400 italic">No courses</span>';
+
+                const pendingBadgeHtml = pending.length > 0
+                    ? `<div class="mt-1"><span class="inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[10px] font-bold bg-amber-50 text-amber-700 border border-amber-200"><i class="fa-solid fa-hourglass-half text-[9px]"></i>${pending.length} pending req</span></div>`
+                    : '';
+
+                const attHtml = att.total > 0
+                    ? `<div class="text-xs font-bold ${att.percentage >= 75 ? 'text-emerald-700' : att.percentage >= 50 ? 'text-amber-700' : 'text-red-700'}">
+                            <i class="fa-solid fa-calendar-check mr-1"></i>${att.percentage}% <span class="text-[10px] font-normal text-gray-400">(${att.present}/${att.total})</span>
+                       </div>`
+                    : '<div class="text-[11px] text-gray-400 italic">No attendance</div>';
+
+                const feeHtml = fee.totalDue > 0
+                    ? `<div class="mt-1">
+                            <span class="inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[10px] font-bold border ${fee.overdueCount > 0 ? 'bg-red-50 text-red-700 border-red-200' : 'bg-amber-50 text-amber-800 border-amber-200'}">
+                                ${fee.overdueCount > 0 ? '<i class="fa-solid fa-circle-exclamation"></i>' : '<i class="fa-solid fa-receipt"></i>'}
+                                ${escapeHtml(formatCurrency(fee.totalDue))} Due
+                            </span>
+                       </div>`
+                    : `<div class="mt-1"><span class="inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[10px] font-bold bg-emerald-50 text-emerald-700 border border-emerald-200">Fees Clear</span></div>`;
 
                 return `
                     <tr class="hover:bg-gray-50 transition-colors border-b border-gray-100 group">
-                        <td class="px-6 py-4">
-                            <div class="flex items-center">
-                                <div class="w-12 h-12 rounded-2xl bg-blue-100 text-blue-600 flex items-center justify-center font-bold mr-4 text-xl border border-blue-200 shadow-sm transition-transform group-hover:scale-105 group-hover:shadow-md relative">
+                        <td class="px-5 py-4">
+                            <div class="flex items-start">
+                                <div class="w-11 h-11 rounded-2xl bg-blue-100 text-blue-600 flex items-center justify-center font-bold mr-3.5 text-lg border border-blue-200 shadow-sm shrink-0 relative">
                                     ${escapeHtml((s?.name || '?').charAt(0).toUpperCase())}
                                     ${isVerified ? `
-                                        <div class="absolute -right-1 -top-1 w-5 h-5 bg-green-500 text-white rounded-full flex items-center justify-center text-[10px] border-2 border-white shadow-sm" title="Email Verified">
+                                        <div class="absolute -right-1 -top-1 w-4 h-4 bg-green-500 text-white rounded-full flex items-center justify-center text-[9px] border-2 border-white shadow-sm" title="Email Verified">
                                             <i class="fa-solid fa-check"></i>
                                         </div>
                                     ` : `
-                                        <div class="absolute -right-1 -top-1 w-5 h-5 bg-gray-300 text-white rounded-full flex items-center justify-center text-[10px] border-2 border-white shadow-sm" title="Not Verified">
+                                        <div class="absolute -right-1 -top-1 w-4 h-4 bg-gray-300 text-white rounded-full flex items-center justify-center text-[9px] border-2 border-white shadow-sm" title="Not Verified">
                                             <i class="fa-solid fa-clock"></i>
                                         </div>
                                     `}
                                 </div>
                                 <div class="min-w-0">
-                                    <div class="font-bold text-gray-900 group-hover:text-blue-600 transition-colors truncate max-w-[200px] flex items-center gap-1.5">
+                                    <button type="button" data-action="view" data-id="${escapeHtml(id)}" class="font-bold text-gray-900 hover:text-blue-600 transition-colors truncate max-w-[200px] text-left block">
                                         ${escapeHtml(s?.name || 'Unnamed Student')}
+                                    </button>
+                                    <div class="flex flex-wrap items-center gap-1.5 mt-0.5">
+                                        <span class="text-[10px] bg-gray-100 text-gray-600 px-1.5 py-0.5 rounded font-mono uppercase tracking-tight font-bold border border-gray-200">${escapeHtml(safeStudentShortId(s))}</span>
+                                        <span class="text-[11px] text-gray-500 truncate max-w-[160px]" title="${escapeHtml(s?.email || '')}">${escapeHtml(s?.email || '')}</span>
                                     </div>
-                                    <div class="flex items-center gap-2 mt-0.5">
-                                        <span class="text-[10px] bg-gray-100 text-gray-500 px-1.5 py-0.5 rounded font-mono uppercase tracking-tight font-black border border-gray-200">ID: ${escapeHtml(safeStudentShortId(s))}</span>
-                                        <span class="text-[10px] text-gray-400 truncate max-w-[150px]">${escapeHtml(s?.email || '')}</span>
+                                    <div class="flex flex-wrap items-center gap-2 mt-1 text-[11px] text-gray-500">
+                                        ${s?.phoneNumber ? `<span><i class="fa-solid fa-phone text-[9px] text-gray-400 mr-1"></i>${escapeHtml(s.phoneNumber)}</span>` : ''}
+                                        ${s?.gender ? `<span class="text-[10px] uppercase font-bold text-gray-400">${escapeHtml(s.gender)}</span>` : ''}
+                                        ${s?.createdAt ? `<span class="text-[10px] text-gray-400">Joined ${escapeHtml(formatDate(s.createdAt))}</span>` : ''}
                                     </div>
                                 </div>
                             </div>
                         </td>
-                        <td class="px-6 py-4">
+                        <td class="px-5 py-4 align-top">
                             <div class="text-sm font-semibold ${s?.currentClass ? 'text-gray-800' : 'text-gray-400 italic'} truncate max-w-[150px]">
                                 ${escapeHtml(className)}
                             </div>
-                            <div class="text-[10px] text-gray-500 uppercase tracking-widest font-black">${escapeHtml(classGrade)}</div>
+                            ${classGrade ? `<div class="text-[10px] text-gray-500 uppercase tracking-wider font-bold mt-0.5">${escapeHtml(classGrade)}</div>` : ''}
+                            ${classBatchName ? `<div class="mt-1"><span class="inline-flex items-center px-2 py-0.5 rounded-full text-[10px] font-bold bg-blue-50 text-blue-700 border border-blue-200">${escapeHtml(classBatchName)}</span></div>` : ''}
                         </td>
-                        <td class="px-6 py-4">
-                            <div class="text-sm font-semibold ${s?.parent ? 'text-gray-800' : 'text-gray-400 italic'} truncate max-w-[150px]">
+                        <td class="px-5 py-4 align-top">
+                            ${coursesCellHtml}
+                            ${pendingBadgeHtml}
+                        </td>
+                        <td class="px-5 py-4 align-top">
+                            <div class="text-sm font-semibold ${s?.parent || s?.parentName ? 'text-gray-800' : 'text-gray-400 italic'} truncate max-w-[150px]">
                                 ${escapeHtml(parentName)}
                             </div>
-                            <div class="text-[10px] text-gray-400 truncate max-w-[150px]">${escapeHtml(parentEmail || 'No parent linked')}</div>
+                            ${parentEmail ? `<div class="text-[11px] text-gray-500 truncate max-w-[160px]">${escapeHtml(parentEmail)}</div>` : ''}
+                            ${parentPhone ? `<div class="text-[11px] text-gray-500 truncate max-w-[150px]"><i class="fa-solid fa-phone text-[9px] text-gray-400 mr-1"></i>${escapeHtml(parentPhone)}</div>` : ''}
+                            ${!parentEmail && !parentPhone ? '<div class="text-[10px] text-gray-400 italic">No contact linked</div>' : ''}
                         </td>
-                        <td class="px-6 py-4 text-center sm:text-left">
-                            <span class="inline-block px-3 py-1 rounded-xl text-[9px] font-black uppercase tracking-widest border shadow-sm
+                        <td class="px-5 py-4 align-top">
+                            ${attHtml}
+                            ${feeHtml}
+                        </td>
+                        <td class="px-5 py-4 align-top">
+                            <span class="inline-block px-2.5 py-1 rounded-xl text-[9px] font-black uppercase tracking-widest border shadow-sm
                                 ${s?.status === 'active' ? 'bg-green-50 text-green-700 border-green-200' :
                                   s?.status === 'suspended' ? 'bg-yellow-50 text-yellow-700 border-yellow-200' :
                                   'bg-red-50 text-red-700 border-red-200'}">
                                 ${escapeHtml(s?.status || 'inactive')}
                             </span>
+                            <div class="mt-1.5">
+                                <span class="text-[10px] font-bold ${isVerified ? 'text-emerald-600' : 'text-gray-400'}">
+                                    <i class="fa-solid ${isVerified ? 'fa-shield-check' : 'fa-envelope-open'} mr-1"></i>${isVerified ? 'Verified' : 'Unverified'}
+                                </span>
+                            </div>
                         </td>
-                        <td class="px-6 py-4 text-right">
-                            <div class="flex justify-end items-center gap-2">
-                                <a href="/protected/admin/oversight/student.html?id=${encodeURIComponent(id)}" class="w-10 h-10 flex items-center justify-center text-green-600 hover:bg-green-600 hover:text-white rounded-xl transition-all border border-green-100 hover:border-green-600 shadow-sm hover:shadow active:scale-90" title="View Dashboard" aria-label="View student dashboard">
-                                    <i class="fa-solid fa-chart-line text-lg"></i>
-                                </a>
-                                <button type="button" data-action="edit" data-id="${escapeHtml(id)}" class="w-10 h-10 flex items-center justify-center text-blue-500 hover:bg-blue-600 hover:text-white rounded-xl transition-all border border-blue-100 hover:border-blue-600 shadow-sm hover:shadow active:scale-90" title="Edit Profile" aria-label="Edit student">
-                                    <i class="fa-solid fa-pen-to-square pointer-events-none text-lg"></i>
+                        <td class="px-5 py-4 text-right align-top">
+                            <div class="flex justify-end items-center gap-1.5">
+                                <button type="button" data-action="view" data-id="${escapeHtml(id)}" class="w-9 h-9 flex items-center justify-center text-indigo-600 hover:bg-indigo-600 hover:text-white rounded-xl transition-all border border-indigo-100 hover:border-indigo-600 shadow-sm active:scale-90" title="View Full Details" aria-label="View student details">
+                                    <i class="fa-solid fa-eye pointer-events-none"></i>
                                 </button>
-                                <button type="button" data-action="delete" data-id="${escapeHtml(id)}" class="w-10 h-10 flex items-center justify-center text-red-400 hover:bg-red-600 hover:text-white rounded-xl transition-all border border-red-100 hover:border-red-600 shadow-sm hover:shadow active:scale-90" title="Remove Student" aria-label="Delete student">
-                                    <i class="fa-solid fa-trash-can pointer-events-none text-lg"></i>
+                                <a href="/protected/admin/oversight/student.html?id=${encodeURIComponent(id)}" class="w-9 h-9 flex items-center justify-center text-green-600 hover:bg-green-600 hover:text-white rounded-xl transition-all border border-green-100 hover:border-green-600 shadow-sm active:scale-90" title="Oversight Dashboard" aria-label="View student dashboard">
+                                    <i class="fa-solid fa-chart-line"></i>
+                                </a>
+                                <button type="button" data-action="edit" data-id="${escapeHtml(id)}" class="w-9 h-9 flex items-center justify-center text-blue-500 hover:bg-blue-600 hover:text-white rounded-xl transition-all border border-blue-100 hover:border-blue-600 shadow-sm active:scale-90" title="Edit Profile" aria-label="Edit student">
+                                    <i class="fa-solid fa-pen-to-square pointer-events-none"></i>
+                                </button>
+                                <button type="button" data-action="delete" data-id="${escapeHtml(id)}" class="w-9 h-9 flex items-center justify-center text-red-400 hover:bg-red-600 hover:text-white rounded-xl transition-all border border-red-100 hover:border-red-600 shadow-sm active:scale-90" title="Remove Student" aria-label="Delete student">
+                                    <i class="fa-solid fa-trash-can pointer-events-none"></i>
                                 </button>
                             </div>
                         </td>
@@ -459,13 +973,22 @@
             const action = btn.getAttribute('data-action');
             const id = btn.getAttribute('data-id');
 
+            if (action === 'view') openViewModal(id);
             if (action === 'edit') openEditModal(id);
             if (action === 'delete') openDeleteModal(id);
         });
 
+        // Quick switch from Details Modal -> Edit Modal
+        if (detailEditBtn) {
+            detailEditBtn.addEventListener('click', () => {
+                const targetId = viewingStudentId;
+                closeModal('viewStudentModal');
+                if (targetId) openEditModal(targetId);
+            });
+        }
+
         // Single Listener for modal closures (Backdrop and Close Buttons)
         document.addEventListener('click', (e) => {
-            // Check for close buttons with data attribute
             const closeBtn = e.target.closest('[data-close-modal]');
             if (closeBtn) {
                 const modalId = closeBtn.getAttribute('data-close-modal');
@@ -473,7 +996,6 @@
                 return;
             }
 
-            // Check for backdrop clicks
             const backdrop = e.target.closest('[data-modal-backdrop]');
             if (backdrop && e.target === backdrop) {
                 closeModal(backdrop.id);
@@ -490,6 +1012,8 @@
         if (searchInput) searchInput.addEventListener('input', filterAndRender);
         if (statusFilter) statusFilter.addEventListener('change', filterAndRender);
         if (verifyFilter) verifyFilter.addEventListener('change', filterAndRender);
+        if (enrollmentFilter) enrollmentFilter.addEventListener('change', filterAndRender);
+        if (feeFilter) feeFilter.addEventListener('change', filterAndRender);
 
         if (editForm) {
             editForm.addEventListener('submit', async (e) => {
@@ -500,9 +1024,16 @@
 
                 delete data.id;
                 if (!data.password) delete data.password;
+                // Omit blank optional enum/date/unique fields so Mongoose validation does not fail
+                ['gender', 'bloodGroup', 'dateOfBirth', 'studentId'].forEach((field) => {
+                    if (!String(data[field] || '').trim()) delete data[field];
+                });
+
+                const verifiedEl = editForm.querySelector('[name="isEmailVerified"]');
+                data.isEmailVerified = verifiedEl ? verifiedEl.checked : false;
 
                 try {
-                    const res = await fetch(`/api/admin/users/${id}`, {
+                    const res = await fetch(`/api/admin/users/${encodeURIComponent(id)}`, {
                         method: 'PATCH',
                         headers: { 'Content-Type': 'application/json' },
                         body: JSON.stringify(data)
@@ -529,6 +1060,10 @@
                 const formData = new FormData(addForm);
                 const data = Object.fromEntries(formData.entries());
                 data.role = 'student';
+
+                ['bloodGroup', 'dateOfBirth', 'studentId'].forEach((field) => {
+                    if (!String(data[field] || '').trim()) delete data[field];
+                });
                 
                 const verifiedEl = addForm.querySelector('[name="isEmailVerified"]');
                 data.isEmailVerified = verifiedEl ? verifiedEl.checked : true;

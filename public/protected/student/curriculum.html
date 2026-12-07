@@ -3,77 +3,226 @@
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>Course Roadmap - MIFL</title>
+    <title>Curriculum &amp; Course Roadmap - MIFL</title>
     <script src="https://cdn.tailwindcss.com"></script>
     <link href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.0.0/css/all.min.css" rel="stylesheet">
     <script src="/components/ui-components.js?v=1.6" type="module" defer></script>
     <style>
-        .custom-scrollbar::-webkit-scrollbar { width: 6px; }
+        .custom-scrollbar::-webkit-scrollbar { width: 6px; height: 6px; }
         .custom-scrollbar::-webkit-scrollbar-track { background: transparent; }
-        .custom-scrollbar::-webkit-scrollbar-thumb { background: #e5e7eb; border-radius: 10px; }
-        .custom-scrollbar::-webkit-scrollbar-thumb:hover { background: #d1d5db; }
-        .roadmap-item.active { background-color: #eff6ff; border-left: 4px solid #2563eb; }
+        .custom-scrollbar::-webkit-scrollbar-thumb { background: #cbd5e1; border-radius: 10px; }
+        .custom-scrollbar::-webkit-scrollbar-thumb:hover { background: #94a3b8; }
     </style>
 </head>
-<body class="bg-gray-50 min-h-screen flex flex-col font-sans">
-    
-    <ui-navbar title="Course Roadmap"></ui-navbar>
+<body class="bg-gray-100 min-h-screen flex flex-col font-sans text-gray-900">
 
-    <div class="flex-1 flex overflow-hidden">
-        <!-- Sidebar Navigation -->
-        <aside id="sidebar" class="w-80 border-r border-gray-100 bg-white hidden lg:flex flex-col shrink-0">
-            <div class="p-6 border-b border-gray-50">
-                <h2 class="text-xs font-black text-gray-400 uppercase tracking-widest mb-4">Your Courses</h2>
-                <select id="entitySelect" class="w-full p-3 bg-gray-50 border border-gray-100 rounded-xl text-sm font-bold text-blue-600 outline-none">
-                    <option value="">Choose a Roadmap...</option>
-                </select>
-            </div>
-            <div id="treeContainer" class="flex-1 overflow-y-auto custom-scrollbar p-2 space-y-1">
-                <div class="p-10 text-center text-gray-300 italic text-xs">Select a roadmap to see milestones</div>
-            </div>
-        </aside>
+    <ui-navbar title="Curriculum & Roadmap"></ui-navbar>
 
-        <!-- Main Roadmap View -->
-        <main class="flex-1 overflow-y-auto custom-scrollbar bg-white">
-            <!-- Mobile / Tablet Roadmap Selector -->
-            <div class="lg:hidden p-4 border-b border-gray-100 bg-gray-50/80 sticky top-0 z-20">
-                <label for="mobileEntitySelect" class="block text-[10px] font-black text-gray-400 uppercase tracking-widest mb-2">Your Courses &amp; Class</label>
-                <select id="mobileEntitySelect" class="w-full p-3 bg-white border border-gray-200 rounded-xl text-sm font-bold text-blue-600 outline-none">
-                    <option value="">Choose a Roadmap...</option>
-                </select>
+    <main class="flex-1 w-full max-w-[1440px] mx-auto p-6 md:p-8 space-y-6">
+        <!-- Page Header -->
+        <div class="flex flex-wrap items-center justify-between gap-4">
+            <div>
+                <h2 class="text-3xl font-bold text-gray-900">Course &amp; Class Curriculum</h2>
+                <p class="text-gray-500 mt-1 text-sm">Browse all teacher-published curriculum sections, modules, daily schedules, learning objectives, and downloadable resources in a structured data table.</p>
             </div>
-            <div id="roadmapContent" class="max-w-4xl mx-auto py-12 px-8 hidden">
-                <div class="mb-12">
-                    <div class="flex items-center gap-3 mb-2">
-                        <span class="px-3 py-1 bg-blue-50 text-blue-600 text-[9px] font-black uppercase rounded-full border border-blue-100">Live Roadmap</span>
+            <div class="flex items-center gap-2">
+                <a href="/protected/student/index.html" class="px-4 py-2 rounded-xl bg-white border border-gray-200 text-sm font-bold text-gray-700 hover:bg-gray-50 transition inline-flex items-center gap-2 shadow-sm">
+                    <i class="fa-solid fa-arrow-left text-xs"></i> Dashboard
+                </a>
+                <button type="button" id="refreshBtn" class="px-4 py-2 rounded-xl bg-blue-600 text-white text-sm font-bold hover:bg-blue-700 transition inline-flex items-center gap-2 shadow-sm active:scale-95">
+                    <i class="fa-solid fa-arrows-rotate"></i> Refresh
+                </button>
+            </div>
+        </div>
+
+        <!-- KPI Summary Strip -->
+        <div class="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-4">
+            <div class="bg-white rounded-xl border border-gray-200 p-4 shadow-sm">
+                <p class="text-[11px] font-bold text-gray-400 uppercase tracking-wider">Enrolled Curriculums</p>
+                <p id="statEntities" class="text-2xl font-black text-gray-900 mt-1">--</p>
+            </div>
+            <div class="bg-white rounded-xl border border-gray-200 p-4 shadow-sm">
+                <p class="text-[11px] font-bold text-gray-400 uppercase tracking-wider">Total Sections</p>
+                <p id="statSections" class="text-2xl font-black text-blue-600 mt-1">--</p>
+            </div>
+            <div class="bg-white rounded-xl border border-gray-200 p-4 shadow-sm">
+                <p class="text-[11px] font-bold text-gray-400 uppercase tracking-wider">Total Modules</p>
+                <p id="statModules" class="text-2xl font-black text-indigo-600 mt-1">--</p>
+            </div>
+            <div class="bg-white rounded-xl border border-gray-200 p-4 shadow-sm">
+                <p class="text-[11px] font-bold text-gray-400 uppercase tracking-wider">Scheduled Topics</p>
+                <p id="statSchedules" class="text-2xl font-black text-emerald-600 mt-1">--</p>
+            </div>
+            <div class="bg-white rounded-xl border border-gray-200 p-4 shadow-sm col-span-2 sm:col-span-1">
+                <p class="text-[11px] font-bold text-gray-400 uppercase tracking-wider">Resources</p>
+                <p id="statResources" class="text-2xl font-black text-amber-600 mt-1">--</p>
+            </div>
+        </div>
+
+        <!-- Selected Course / Class Outline Banner -->
+        <section id="outlineBanner" class="hidden bg-white rounded-xl border border-blue-200 p-5 shadow-sm">
+            <div class="flex flex-wrap items-start justify-between gap-4">
+                <div class="space-y-1.5 min-w-0 flex-1">
+                    <div class="flex flex-wrap items-center gap-2">
+                        <span id="outlineTypeBadge" class="px-2.5 py-0.5 rounded-full text-[10px] font-black uppercase tracking-wider bg-blue-100 text-blue-700">Course</span>
+                        <span id="outlineCodeBadge" class="hidden px-2 py-0.5 rounded text-[10px] font-mono font-bold bg-gray-100 text-gray-600 border border-gray-200"></span>
+                        <span id="outlineBatchBadge" class="hidden px-2.5 py-0.5 rounded-full text-[10px] font-bold bg-indigo-100 text-indigo-700"></span>
                     </div>
-                    <h2 id="roadmapTitle" class="text-4xl font-black text-gray-900 mb-4 tracking-tight">Select Course</h2>
-                    <div id="roadmapOutline" class="p-8 bg-indigo-50/50 rounded-[2rem] border border-indigo-100 text-gray-600 leading-relaxed font-medium italic"></div>
+                    <h3 id="outlineTitle" class="text-xl font-bold text-gray-900"></h3>
+                    <p id="outlineText" class="text-sm text-gray-600 leading-relaxed"></p>
                 </div>
-
-                <div id="sectionsList" class="space-y-16">
-                    <!-- Sections Injected Here -->
+                <div class="text-right text-xs text-gray-500 space-y-1 shrink-0">
+                    <div id="outlineTeacher" class="font-semibold text-gray-700"></div>
+                    <div id="outlineUpdated" class="text-[11px] text-gray-400"></div>
                 </div>
             </div>
+        </section>
 
-            <!-- Empty State -->
-            <div id="emptyState" class="h-full flex flex-col items-center justify-center text-center p-12">
-                <div class="w-24 h-24 bg-gray-50 rounded-full flex items-center justify-center text-gray-200 text-4xl mb-6">
-                    <i class="fa-solid fa-map-location-dot"></i>
+        <!-- Data Table Controls -->
+        <section class="bg-white rounded-xl border border-gray-200 shadow-sm overflow-hidden">
+            <div class="p-4 border-b border-gray-200 bg-gray-50/70 flex flex-wrap items-center gap-3">
+                <div class="flex-1 min-w-[240px] relative">
+                    <i class="fa-solid fa-magnifying-glass absolute left-3 top-3 text-gray-400 text-xs"></i>
+                    <input type="text" id="searchInput" placeholder="Search course, section, module, topic, objective, or resource..." class="w-full pl-9 pr-4 py-2 bg-white border border-gray-200 rounded-lg text-sm outline-none focus:ring-2 focus:ring-blue-500 transition-all">
                 </div>
-                <h3 class="text-2xl font-black text-gray-900 mb-2">Your Academic Journey</h3>
-                <p class="text-gray-400 max-w-sm font-medium">Select one of your enrolled courses or your class roadmap from the sidebar to view detailed milestones and resources.</p>
+                <select id="entityFilter" class="px-3 py-2 bg-white border border-gray-200 rounded-lg text-sm font-semibold text-gray-700 outline-none focus:ring-2 focus:ring-blue-500 cursor-pointer">
+                    <option value="all">All Enrolled Curriculums</option>
+                </select>
+                <select id="sectionFilter" class="px-3 py-2 bg-white border border-gray-200 rounded-lg text-sm text-gray-700 outline-none focus:ring-2 focus:ring-blue-500 cursor-pointer">
+                    <option value="all">All Sections</option>
+                </select>
+                <select id="pageSizeSelect" class="px-3 py-2 bg-white border border-gray-200 rounded-lg text-sm text-gray-700 outline-none focus:ring-2 focus:ring-blue-500 cursor-pointer" aria-label="Rows per page">
+                    <option value="10">10 / page</option>
+                    <option value="25" selected>25 / page</option>
+                    <option value="50">50 / page</option>
+                    <option value="all">Show All</option>
+                </select>
             </div>
-        </main>
+
+            <!-- Standard Curriculum Data Table -->
+            <div class="overflow-x-auto custom-scrollbar">
+                <table class="w-full text-left border-collapse">
+                    <thead class="bg-gray-50 border-b border-gray-200 text-[11px] font-bold text-gray-500 uppercase tracking-wider">
+                        <tr>
+                            <th class="px-4 py-3.5 w-12">
+                                <button type="button" data-sort="order" class="inline-flex items-center gap-1 hover:text-blue-600 transition">
+                                    # <i class="fa-solid fa-sort text-[10px] text-gray-400"></i>
+                                </button>
+                            </th>
+                            <th class="px-4 py-3.5 min-w-[180px]">
+                                <button type="button" data-sort="entityTitle" class="inline-flex items-center gap-1 hover:text-blue-600 transition">
+                                    Course / Class <i class="fa-solid fa-sort text-[10px] text-gray-400"></i>
+                                </button>
+                            </th>
+                            <th class="px-4 py-3.5 min-w-[150px]">
+                                <button type="button" data-sort="sectionTitle" class="inline-flex items-center gap-1 hover:text-blue-600 transition">
+                                    Section <i class="fa-solid fa-sort text-[10px] text-gray-400"></i>
+                                </button>
+                            </th>
+                            <th class="px-4 py-3.5 min-w-[230px]">
+                                <button type="button" data-sort="moduleTitle" class="inline-flex items-center gap-1 hover:text-blue-600 transition">
+                                    Module &amp; Description <i class="fa-solid fa-sort text-[10px] text-gray-400"></i>
+                                </button>
+                            </th>
+                            <th class="px-4 py-3.5 min-w-[110px]">
+                                <button type="button" data-sort="duration" class="inline-flex items-center gap-1 hover:text-blue-600 transition">
+                                    Duration <i class="fa-solid fa-sort text-[10px] text-gray-400"></i>
+                                </button>
+                            </th>
+                            <th class="px-4 py-3.5 min-w-[210px]">Daily Schedule</th>
+                            <th class="px-4 py-3.5 min-w-[170px]">Objectives</th>
+                            <th class="px-4 py-3.5 min-w-[150px]">Resources</th>
+                            <th class="px-4 py-3.5 text-right w-20">Details</th>
+                        </tr>
+                    </thead>
+                    <tbody id="curriculumTableBody" class="divide-y divide-gray-100 text-sm">
+                        <tr>
+                            <td colspan="9" class="px-6 py-16 text-center text-gray-400">
+                                <div class="flex flex-col items-center gap-3">
+                                    <div class="w-8 h-8 border-4 border-blue-600 border-t-transparent rounded-full animate-spin"></div>
+                                    <span class="font-medium">Loading curriculum data table...</span>
+                                </div>
+                            </td>
+                        </tr>
+                    </tbody>
+                </table>
+            </div>
+
+            <!-- Pagination Footer -->
+            <div class="px-4 py-3 border-t border-gray-200 bg-gray-50/70 flex flex-wrap items-center justify-between gap-3 text-xs text-gray-600">
+                <div id="tableCountInfo" class="font-semibold">Showing 0 entries</div>
+                <div class="flex items-center gap-2">
+                    <button type="button" id="prevPageBtn" class="px-3 py-1.5 rounded-lg border border-gray-200 bg-white font-bold text-gray-700 hover:bg-gray-100 disabled:opacity-40 disabled:cursor-not-allowed transition">
+                        <i class="fa-solid fa-chevron-left mr-1 text-[10px]"></i> Prev
+                    </button>
+                    <span id="pageIndicator" class="font-bold text-gray-700 px-2">Page 1 of 1</span>
+                    <button type="button" id="nextPageBtn" class="px-3 py-1.5 rounded-lg border border-gray-200 bg-white font-bold text-gray-700 hover:bg-gray-100 disabled:opacity-40 disabled:cursor-not-allowed transition">
+                        Next <i class="fa-solid fa-chevron-right ml-1 text-[10px]"></i>
+                    </button>
+                </div>
+            </div>
+        </section>
+    </main>
+
+    <!-- Module Detail Modal -->
+    <div id="moduleDetailModal" data-modal-backdrop
+         class="fixed inset-0 bg-black/50 hidden z-50 items-center justify-center p-4 overflow-y-auto"
+         aria-hidden="true" role="dialog" aria-modal="true">
+        <div class="bg-white rounded-2xl shadow-2xl w-full max-w-2xl overflow-hidden my-auto" data-modal-panel>
+            <div class="p-6 bg-gradient-to-r from-slate-900 to-blue-900 text-white flex justify-between items-start gap-4">
+                <div class="min-w-0">
+                    <div id="modalMetaBadges" class="flex flex-wrap items-center gap-2 mb-2"></div>
+                    <h3 id="modalModuleTitle" class="text-xl font-bold break-words">Module Details</h3>
+                </div>
+                <button type="button" data-close-modal="moduleDetailModal" class="hover:text-gray-200 text-2xl leading-none shrink-0" aria-label="Close module details modal">&times;</button>
+            </div>
+            <div id="modalBody" class="p-6 space-y-5 max-h-[75vh] overflow-y-auto bg-gray-50/70"></div>
+            <div class="px-6 py-4 bg-white border-t border-gray-200 flex justify-end">
+                <button type="button" data-close-modal="moduleDetailModal" class="px-4 py-2 rounded-lg border border-gray-300 text-sm font-bold text-gray-700 hover:bg-gray-100 transition">
+                    Close
+                </button>
+            </div>
+        </div>
     </div>
 
     <script type="module">
         import { showToast } from '/components/ui-components.js?v=1.6';
 
         let currentUser = null;
-        let myClass = null;
-        let myCourses = [];
-        let activeRoadmap = null;
+        let entities = [];       // Normalized [{ key, type, id, title, code, batchName, teacherName, outline, updatedAt, sections }]
+        let allRows = [];        // Flattened curriculum module rows
+        let sortState = { key: 'order', dir: 'asc' };
+        let currentPage = 1;
+
+        const els = {
+            statEntities: document.getElementById('statEntities'),
+            statSections: document.getElementById('statSections'),
+            statModules: document.getElementById('statModules'),
+            statSchedules: document.getElementById('statSchedules'),
+            statResources: document.getElementById('statResources'),
+            outlineBanner: document.getElementById('outlineBanner'),
+            outlineTypeBadge: document.getElementById('outlineTypeBadge'),
+            outlineCodeBadge: document.getElementById('outlineCodeBadge'),
+            outlineBatchBadge: document.getElementById('outlineBatchBadge'),
+            outlineTitle: document.getElementById('outlineTitle'),
+            outlineText: document.getElementById('outlineText'),
+            outlineTeacher: document.getElementById('outlineTeacher'),
+            outlineUpdated: document.getElementById('outlineUpdated'),
+            searchInput: document.getElementById('searchInput'),
+            entityFilter: document.getElementById('entityFilter'),
+            sectionFilter: document.getElementById('sectionFilter'),
+            pageSizeSelect: document.getElementById('pageSizeSelect'),
+            tableBody: document.getElementById('curriculumTableBody'),
+            tableCountInfo: document.getElementById('tableCountInfo'),
+            pageIndicator: document.getElementById('pageIndicator'),
+            prevPageBtn: document.getElementById('prevPageBtn'),
+            nextPageBtn: document.getElementById('nextPageBtn'),
+            refreshBtn: document.getElementById('refreshBtn'),
+            modal: document.getElementById('moduleDetailModal'),
+            modalMetaBadges: document.getElementById('modalMetaBadges'),
+            modalModuleTitle: document.getElementById('modalModuleTitle'),
+            modalBody: document.getElementById('modalBody'),
+        };
 
         function escapeHtml(val) {
             return String(val ?? '')
@@ -93,6 +242,516 @@
             return '#';
         }
 
+        function formatDate(iso) {
+            if (!iso) return '';
+            const d = new Date(iso);
+            if (Number.isNaN(d.getTime())) return '';
+            return d.toLocaleDateString(undefined, { year: 'numeric', month: 'short', day: 'numeric' });
+        }
+
+        function getFileIcon(url = '') {
+            const ext = String(url).split('.').pop().toLowerCase().split('?')[0];
+            switch (ext) {
+                case 'pdf': return 'fa-solid fa-file-pdf text-red-500';
+                case 'doc':
+                case 'docx': return 'fa-solid fa-file-word text-blue-600';
+                case 'zip':
+                case 'rar': return 'fa-solid fa-file-zipper text-amber-600';
+                case 'jpg':
+                case 'jpeg':
+                case 'png': return 'fa-solid fa-file-image text-emerald-600';
+                default: return 'fa-solid fa-file-lines text-blue-500';
+            }
+        }
+
+        function setModalVisible(visible) {
+            if (!els.modal) return;
+            els.modal.classList.toggle('hidden', !visible);
+            els.modal.classList.toggle('flex', visible);
+            els.modal.setAttribute('aria-hidden', visible ? 'false' : 'true');
+            document.body.classList.toggle('overflow-hidden', visible);
+        }
+
+        function buildNormalizedData(myClass, myCourses) {
+            entities = [];
+            allRows = [];
+            let globalOrder = 0;
+
+            const pushEntity = (type, raw) => {
+                if (!raw) return;
+                const key = `${type}:${raw._id}`;
+                const rawSections = type === 'course' ? (raw.curriculumSections || []) : (raw.classCurriculumSections || []);
+                const sortedSections = [...rawSections].sort((a, b) => (a?.order ?? 0) - (b?.order ?? 0));
+                const title = type === 'course'
+                    ? (raw.title || 'Untitled Course')
+                    : (raw.name || 'Assigned Class');
+                const teacherName = type === 'course'
+                    ? (raw.teacher?.name || '')
+                    : (raw.classTeacher?.name || '');
+
+                const entityObj = {
+                    key,
+                    type,
+                    id: String(raw._id),
+                    title,
+                    code: raw.code || (raw.section ? `Sec ${raw.section}` : ''),
+                    batchName: raw.enrolledBatchName || null,
+                    teacherName,
+                    outline: type === 'course' ? (raw.outline || '') : (raw.classOutline || ''),
+                    updatedAt: raw.updatedAt || null,
+                    sections: sortedSections,
+                };
+                entities.push(entityObj);
+
+                sortedSections.forEach((sec, sIdx) => {
+                    const sortedModules = [...(sec.modules || [])].sort((a, b) => (a?.order ?? 0) - (b?.order ?? 0));
+                    sortedModules.forEach((mod, mIdx) => {
+                        globalOrder += 1;
+                        const safeResources = (mod.resources || []).filter(r => safeUrl(r?.url) !== '#');
+                        allRows.push({
+                            rowId: `${key}:s${sIdx}:m${mIdx}`,
+                            order: globalOrder,
+                            entityKey: key,
+                            entityType: type,
+                            entityTitle: title,
+                            entityCode: entityObj.code,
+                            batchName: entityObj.batchName,
+                            teacherName,
+                            sectionIndex: sIdx + 1,
+                            sectionTitle: sec.title || `Section ${sIdx + 1}`,
+                            isOptional: Boolean(sec.isOptional),
+                            moduleIndex: mIdx + 1,
+                            moduleTitle: mod.title || `Module ${mIdx + 1}`,
+                            description: mod.description || '',
+                            duration: mod.duration || 'Flexible',
+                            daySchedules: Array.isArray(mod.daySchedules) ? mod.daySchedules : [],
+                            learningObjectives: Array.isArray(mod.learningObjectives) ? mod.learningObjectives.filter(Boolean) : [],
+                            resources: safeResources,
+                        });
+                    });
+                });
+            };
+
+            if (myClass) pushEntity('class', myClass);
+            (myCourses || []).forEach(c => pushEntity('course', c));
+        }
+
+        function updateStats() {
+            const totalSections = entities.reduce((sum, e) => sum + e.sections.length, 0);
+            const totalModules = allRows.length;
+            const totalSchedules = allRows.reduce((sum, r) => sum + r.daySchedules.length, 0);
+            const totalResources = allRows.reduce((sum, r) => sum + r.resources.length, 0);
+
+            els.statEntities.textContent = String(entities.length);
+            els.statSections.textContent = String(totalSections);
+            els.statModules.textContent = String(totalModules);
+            els.statSchedules.textContent = String(totalSchedules);
+            els.statResources.textContent = String(totalResources);
+        }
+
+        function populateEntityFilter() {
+            const prev = els.entityFilter.value || 'all';
+            els.entityFilter.innerHTML = '<option value="all">All Enrolled Curriculums</option>';
+            entities.forEach(e => {
+                const opt = document.createElement('option');
+                opt.value = e.key;
+                const prefix = e.type === 'class' ? '[Class]' : '[Course]';
+                const batchSuffix = e.batchName ? ` — ${e.batchName}` : '';
+                opt.textContent = `${prefix} ${e.title}${batchSuffix}`;
+                els.entityFilter.appendChild(opt);
+            });
+            if (prev === 'all' || entities.some(e => e.key === prev)) {
+                els.entityFilter.value = prev;
+            } else {
+                els.entityFilter.value = 'all';
+            }
+        }
+
+        function populateSectionFilter() {
+            const selectedEntity = els.entityFilter.value;
+            const prev = els.sectionFilter.value || 'all';
+            const relevantEntities = selectedEntity === 'all'
+                ? entities
+                : entities.filter(e => e.key === selectedEntity);
+
+            const sectionTitles = Array.from(
+                new Set(
+                    relevantEntities.flatMap(e => e.sections.map((s, idx) => s.title || `Section ${idx + 1}`))
+                )
+            );
+
+            els.sectionFilter.innerHTML = '<option value="all">All Sections</option>';
+            sectionTitles.forEach(title => {
+                const opt = document.createElement('option');
+                opt.value = title;
+                opt.textContent = title;
+                els.sectionFilter.appendChild(opt);
+            });
+
+            els.sectionFilter.value = sectionTitles.includes(prev) ? prev : 'all';
+        }
+
+        function updateOutlineBanner() {
+            const selectedKey = els.entityFilter.value;
+            if (selectedKey === 'all') {
+                els.outlineBanner.classList.add('hidden');
+                return;
+            }
+            const entity = entities.find(e => e.key === selectedKey);
+            if (!entity) {
+                els.outlineBanner.classList.add('hidden');
+                return;
+            }
+
+            els.outlineTypeBadge.textContent = entity.type === 'class' ? 'Class Curriculum' : 'Course Curriculum';
+            els.outlineTypeBadge.className = entity.type === 'class'
+                ? 'px-2.5 py-0.5 rounded-full text-[10px] font-black uppercase tracking-wider bg-indigo-100 text-indigo-700'
+                : 'px-2.5 py-0.5 rounded-full text-[10px] font-black uppercase tracking-wider bg-blue-100 text-blue-700';
+
+            if (entity.code) {
+                els.outlineCodeBadge.textContent = entity.code;
+                els.outlineCodeBadge.classList.remove('hidden');
+            } else {
+                els.outlineCodeBadge.classList.add('hidden');
+            }
+
+            if (entity.batchName) {
+                els.outlineBatchBadge.textContent = `Batch: ${entity.batchName}`;
+                els.outlineBatchBadge.classList.remove('hidden');
+            } else {
+                els.outlineBatchBadge.classList.add('hidden');
+            }
+
+            els.outlineTitle.textContent = entity.title;
+            els.outlineText.textContent = entity.outline || 'No executive summary provided yet.';
+            els.outlineTeacher.textContent = entity.teacherName ? `Instructor: ${entity.teacherName}` : '';
+            els.outlineUpdated.textContent = entity.updatedAt ? `Last updated: ${formatDate(entity.updatedAt)}` : '';
+            els.outlineBanner.classList.remove('hidden');
+        }
+
+        function getFilteredSortedRows() {
+            const entityVal = els.entityFilter.value;
+            const sectionVal = els.sectionFilter.value;
+            const query = (els.searchInput.value || '').toLowerCase().trim();
+
+            const filtered = allRows.filter(row => {
+                if (entityVal !== 'all' && row.entityKey !== entityVal) return false;
+                if (sectionVal !== 'all' && row.sectionTitle !== sectionVal) return false;
+                if (!query) return true;
+
+                const haystack = [
+                    row.entityTitle,
+                    row.entityCode,
+                    row.batchName,
+                    row.teacherName,
+                    row.sectionTitle,
+                    row.moduleTitle,
+                    row.description,
+                    row.duration,
+                    ...row.learningObjectives,
+                    ...row.daySchedules.flatMap(d => [d.dayOfWeek, d.topic, d.description]),
+                    ...row.resources.map(r => r.title),
+                ].filter(Boolean).join(' ').toLowerCase();
+
+                return haystack.includes(query);
+            });
+
+            const { key, dir } = sortState;
+            const mult = dir === 'asc' ? 1 : -1;
+            return filtered.sort((a, b) => {
+                if (key === 'order') return (a.order - b.order) * mult;
+                const av = String(a[key] || '').toLowerCase();
+                const bv = String(b[key] || '').toLowerCase();
+                return av.localeCompare(bv) * mult;
+            });
+        }
+
+        function renderTable() {
+            const rows = getFilteredSortedRows();
+            const pageSizeRaw = els.pageSizeSelect.value;
+            const pageSize = pageSizeRaw === 'all' ? Math.max(rows.length, 1) : Number(pageSizeRaw);
+            const totalPages = Math.max(1, Math.ceil(rows.length / pageSize));
+            if (currentPage > totalPages) currentPage = totalPages;
+
+            const startIdx = (currentPage - 1) * pageSize;
+            const pageRows = rows.slice(startIdx, startIdx + pageSize);
+
+            els.pageIndicator.textContent = `Page ${currentPage} of ${totalPages}`;
+            els.prevPageBtn.disabled = currentPage <= 1;
+            els.nextPageBtn.disabled = currentPage >= totalPages;
+
+            if (rows.length === 0) {
+                els.tableCountInfo.textContent = 'Showing 0 entries';
+                const emptyMessage = entities.length === 0
+                    ? 'You are not enrolled in any class or course yet. Visit the Student Dashboard to apply for a class or course batch.'
+                    : allRows.length === 0
+                        ? 'Your teacher has not published any curriculum modules yet. Check back once your instructor deploys the syllabus.'
+                        : 'No curriculum modules match your current search or filter criteria.';
+                els.tableBody.innerHTML = `
+                    <tr>
+                        <td colspan="9" class="px-6 py-16 text-center">
+                            <div class="max-w-md mx-auto space-y-2">
+                                <div class="w-12 h-12 rounded-2xl bg-gray-100 text-gray-400 flex items-center justify-center mx-auto text-xl">
+                                    <i class="fa-solid fa-table-list"></i>
+                                </div>
+                                <p class="text-sm font-bold text-gray-700">No Curriculum Rows to Display</p>
+                                <p class="text-xs text-gray-500 leading-relaxed">${escapeHtml(emptyMessage)}</p>
+                            </div>
+                        </td>
+                    </tr>
+                `;
+                return;
+            }
+
+            const endIdx = Math.min(startIdx + pageRows.length, rows.length);
+            els.tableCountInfo.textContent = `Showing ${startIdx + 1}–${endIdx} of ${rows.length} curriculum module${rows.length === 1 ? '' : 's'}`;
+
+            els.tableBody.innerHTML = pageRows.map((row, idx) => {
+                const scheduleHtml = row.daySchedules.length > 0
+                    ? `<ul class="space-y-1.5 text-xs">
+                        ${row.daySchedules.slice(0, 3).map(d => `
+                            <li class="leading-snug">
+                                <span class="font-bold text-blue-700">${escapeHtml(d.dayOfWeek || 'Session')}${d.date ? ` (${escapeHtml(formatDate(d.date))})` : ''}:</span>
+                                <span class="text-gray-700">${escapeHtml(d.topic)}</span>
+                            </li>
+                        `).join('')}
+                        ${row.daySchedules.length > 3 ? `<li class="text-[11px] font-bold text-blue-600">+${row.daySchedules.length - 3} more day(s)</li>` : ''}
+                       </ul>`
+                    : '<span class="text-xs text-gray-400 italic">No daily breakdown</span>';
+
+                const objectivesHtml = row.learningObjectives.length > 0
+                    ? `<div class="flex flex-wrap gap-1">
+                        ${row.learningObjectives.slice(0, 3).map(obj => `
+                            <span class="px-2 py-0.5 rounded bg-gray-100 text-gray-700 text-[11px] font-medium border border-gray-200">${escapeHtml(obj)}</span>
+                        `).join('')}
+                        ${row.learningObjectives.length > 3 ? `<span class="text-[10px] font-bold text-gray-500 self-center">+${row.learningObjectives.length - 3}</span>` : ''}
+                       </div>`
+                    : '<span class="text-xs text-gray-400 italic">—</span>';
+
+                const resourcesHtml = row.resources.length > 0
+                    ? `<div class="flex flex-col gap-1.5">
+                        ${row.resources.slice(0, 2).map(res => `
+                            <a href="${escapeHtml(safeUrl(res.url))}" target="_blank" rel="noopener noreferrer" class="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-blue-50 text-blue-700 hover:bg-blue-600 hover:text-white text-xs font-semibold transition w-fit max-w-[180px]" title="${escapeHtml(res.title || 'Resource')}">
+                                <i class="${getFileIcon(res.url)} text-xs shrink-0"></i>
+                                <span class="truncate">${escapeHtml(res.title || 'Download')}</span>
+                            </a>
+                        `).join('')}
+                        ${row.resources.length > 2 ? `<span class="text-[11px] font-bold text-blue-600">+${row.resources.length - 2} more file(s)</span>` : ''}
+                       </div>`
+                    : '<span class="text-xs text-gray-400 italic">None</span>';
+
+                return `
+                    <tr class="${idx % 2 === 1 ? 'bg-gray-50/40' : 'bg-white'} hover:bg-blue-50/40 transition-colors align-top">
+                        <td class="px-4 py-3.5 font-mono text-xs font-bold text-gray-400">${row.order}</td>
+                        <td class="px-4 py-3.5">
+                            <div class="flex flex-wrap items-center gap-1.5 mb-1">
+                                <span class="px-1.5 py-0.5 rounded text-[9px] font-black uppercase tracking-wider ${row.entityType === 'class' ? 'bg-indigo-100 text-indigo-700' : 'bg-blue-100 text-blue-700'}">
+                                    ${escapeHtml(row.entityType)}
+                                </span>
+                                ${row.entityCode ? `<span class="text-[10px] font-mono text-gray-500">${escapeHtml(row.entityCode)}</span>` : ''}
+                            </div>
+                            <div class="font-bold text-gray-900 leading-snug">${escapeHtml(row.entityTitle)}</div>
+                            ${row.batchName ? `<div class="mt-1"><span class="inline-flex items-center px-2 py-0.5 rounded-full text-[10px] font-bold bg-indigo-50 text-indigo-700 border border-indigo-200">${escapeHtml(row.batchName)}</span></div>` : ''}
+                            ${row.teacherName ? `<div class="text-[11px] text-gray-500 mt-1"><i class="fa-solid fa-chalkboard-user text-[10px] mr-1 text-gray-400"></i>${escapeHtml(row.teacherName)}</div>` : ''}
+                        </td>
+                        <td class="px-4 py-3.5">
+                            <div class="text-[10px] font-black text-gray-400 uppercase tracking-wider">Section ${row.sectionIndex}</div>
+                            <div class="font-semibold text-gray-800 mt-0.5">${escapeHtml(row.sectionTitle)}</div>
+                            ${row.isOptional ? '<span class="inline-block mt-1 px-1.5 py-0.5 rounded text-[9px] font-bold uppercase bg-amber-100 text-amber-800">Optional</span>' : ''}
+                        </td>
+                        <td class="px-4 py-3.5">
+                            <button type="button" data-view-row="${escapeHtml(row.rowId)}" class="font-bold text-gray-900 hover:text-blue-600 transition text-left">
+                                ${escapeHtml(row.moduleTitle)}
+                            </button>
+                            <p class="text-xs text-gray-500 mt-1 line-clamp-3 leading-relaxed">${escapeHtml(row.description || 'No description provided.')}</p>
+                        </td>
+                        <td class="px-4 py-3.5 whitespace-nowrap">
+                            <span class="inline-flex items-center px-2.5 py-1 rounded-lg bg-slate-100 text-slate-700 text-xs font-bold border border-slate-200">
+                                <i class="fa-regular fa-clock mr-1.5 text-[10px] text-slate-500"></i>${escapeHtml(row.duration)}
+                            </span>
+                        </td>
+                        <td class="px-4 py-3.5">${scheduleHtml}</td>
+                        <td class="px-4 py-3.5">${objectivesHtml}</td>
+                        <td class="px-4 py-3.5">${resourcesHtml}</td>
+                        <td class="px-4 py-3.5 text-right whitespace-nowrap">
+                            <button type="button" data-view-row="${escapeHtml(row.rowId)}" class="px-3 py-1.5 rounded-lg bg-indigo-50 text-indigo-700 hover:bg-indigo-600 hover:text-white text-xs font-bold border border-indigo-200 transition active:scale-95">
+                                View
+                            </button>
+                        </td>
+                    </tr>
+                `;
+            }).join('');
+        }
+
+        function openModuleModal(rowId) {
+            const row = allRows.find(r => r.rowId === rowId);
+            if (!row) return;
+
+            els.modalMetaBadges.innerHTML = `
+                <span class="px-2 py-0.5 rounded text-[10px] font-black uppercase bg-white/15 border border-white/25">${escapeHtml(row.entityType)}: ${escapeHtml(row.entityTitle)}</span>
+                ${row.batchName ? `<span class="px-2 py-0.5 rounded text-[10px] font-bold bg-indigo-500/30 border border-indigo-300/30">Batch: ${escapeHtml(row.batchName)}</span>` : ''}
+                <span class="px-2 py-0.5 rounded text-[10px] font-bold bg-white/10 border border-white/20">Section ${row.sectionIndex}: ${escapeHtml(row.sectionTitle)}</span>
+                <span class="px-2 py-0.5 rounded text-[10px] font-bold bg-blue-500/30 border border-blue-300/30">${escapeHtml(row.duration)}</span>
+            `;
+            els.modalModuleTitle.textContent = row.moduleTitle;
+
+            const scheduleSection = row.daySchedules.length > 0
+                ? `<div class="bg-white rounded-xl border border-gray-200 overflow-hidden">
+                        <table class="w-full text-left border-collapse text-xs">
+                            <thead class="bg-gray-50 border-b border-gray-200 text-[10px] font-bold text-gray-500 uppercase">
+                                <tr>
+                                    <th class="px-3 py-2.5">Day</th>
+                                    <th class="px-3 py-2.5">Date</th>
+                                    <th class="px-3 py-2.5">Topic &amp; Notes</th>
+                                </tr>
+                            </thead>
+                            <tbody class="divide-y divide-gray-100">
+                                ${row.daySchedules.map(d => `
+                                    <tr>
+                                        <td class="px-3 py-2.5 font-bold text-blue-700 whitespace-nowrap">${escapeHtml(d.dayOfWeek || '—')}</td>
+                                        <td class="px-3 py-2.5 text-gray-500 whitespace-nowrap">${escapeHtml(d.date ? formatDate(d.date) : '—')}</td>
+                                        <td class="px-3 py-2.5">
+                                            <div class="font-semibold text-gray-900">${escapeHtml(d.topic)}</div>
+                                            ${d.description ? `<div class="text-gray-500 mt-0.5">${escapeHtml(d.description)}</div>` : ''}
+                                        </td>
+                                    </tr>
+                                `).join('')}
+                            </tbody>
+                        </table>
+                   </div>`
+                : '<p class="text-xs text-gray-400 italic">No daily schedule entries for this module.</p>';
+
+            const objectivesSection = row.learningObjectives.length > 0
+                ? `<ul class="list-disc pl-5 space-y-1 text-sm text-gray-700">${row.learningObjectives.map(o => `<li>${escapeHtml(o)}</li>`).join('')}</ul>`
+                : '<p class="text-xs text-gray-400 italic">No learning objectives listed.</p>';
+
+            const resourcesSection = row.resources.length > 0
+                ? `<div class="flex flex-wrap gap-2">${row.resources.map(r => `
+                        <a href="${escapeHtml(safeUrl(r.url))}" target="_blank" rel="noopener noreferrer" class="inline-flex items-center gap-2 px-3 py-2 rounded-lg bg-blue-50 text-blue-700 hover:bg-blue-600 hover:text-white text-xs font-bold border border-blue-200 transition">
+                            <i class="${getFileIcon(r.url)}"></i>
+                            <span>${escapeHtml(r.title || 'Download Resource')}</span>
+                            <i class="fa-solid fa-arrow-up-right-from-square text-[10px]"></i>
+                        </a>
+                   `).join('')}</div>`
+                : '<p class="text-xs text-gray-400 italic">No downloadable resources attached.</p>';
+
+            els.modalBody.innerHTML = `
+                <section class="bg-white rounded-xl border border-gray-200 p-4">
+                    <h4 class="text-[11px] font-black text-gray-400 uppercase tracking-wider mb-2">Description</h4>
+                    <p class="text-sm text-gray-700 leading-relaxed whitespace-pre-line">${escapeHtml(row.description || 'No description provided.')}</p>
+                </section>
+                <section>
+                    <h4 class="text-[11px] font-black text-gray-400 uppercase tracking-wider mb-2">Daily Schedule (${row.daySchedules.length})</h4>
+                    ${scheduleSection}
+                </section>
+                <section class="bg-white rounded-xl border border-gray-200 p-4">
+                    <h4 class="text-[11px] font-black text-gray-400 uppercase tracking-wider mb-2">Learning Objectives (${row.learningObjectives.length})</h4>
+                    ${objectivesSection}
+                </section>
+                <section class="bg-white rounded-xl border border-gray-200 p-4">
+                    <h4 class="text-[11px] font-black text-gray-400 uppercase tracking-wider mb-2">Downloadable Resources (${row.resources.length})</h4>
+                    ${resourcesSection}
+                </section>
+            `;
+
+            setModalVisible(true);
+        }
+
+        async function loadData() {
+            try {
+                const res = await fetch('/api/student/roadmaps');
+                if (!res.ok) throw new Error('Failed to fetch roadmaps');
+
+                const { myClass, myCourses } = await res.json();
+                buildNormalizedData(myClass, myCourses || []);
+                updateStats();
+                populateEntityFilter();
+                populateSectionFilter();
+                updateOutlineBanner();
+                currentPage = 1;
+                renderTable();
+            } catch (err) {
+                console.error('Error loading curriculum data:', err);
+                showToast('Failed to load curriculum data', 'error');
+                els.tableBody.innerHTML = `
+                    <tr>
+                        <td colspan="9" class="px-6 py-12 text-center text-red-500 font-semibold text-sm">
+                            Failed to load curriculum. Please refresh and try again.
+                        </td>
+                    </tr>
+                `;
+            }
+        }
+
+        // Delegated & static listeners (CSP-safe, zero inline handlers)
+        els.entityFilter.addEventListener('change', () => {
+            populateSectionFilter();
+            updateOutlineBanner();
+            currentPage = 1;
+            renderTable();
+        });
+        els.sectionFilter.addEventListener('change', () => {
+            currentPage = 1;
+            renderTable();
+        });
+        els.searchInput.addEventListener('input', () => {
+            currentPage = 1;
+            renderTable();
+        });
+        els.pageSizeSelect.addEventListener('change', () => {
+            currentPage = 1;
+            renderTable();
+        });
+        els.prevPageBtn.addEventListener('click', () => {
+            if (currentPage > 1) {
+                currentPage -= 1;
+                renderTable();
+            }
+        });
+        els.nextPageBtn.addEventListener('click', () => {
+            currentPage += 1;
+            renderTable();
+        });
+        els.refreshBtn.addEventListener('click', () => {
+            loadData();
+        });
+
+        document.querySelectorAll('button[data-sort]').forEach(btn => {
+            btn.addEventListener('click', () => {
+                const key = btn.getAttribute('data-sort');
+                if (sortState.key === key) {
+                    sortState.dir = sortState.dir === 'asc' ? 'desc' : 'asc';
+                } else {
+                    sortState = { key, dir: 'asc' };
+                }
+                currentPage = 1;
+                renderTable();
+            });
+        });
+
+        els.tableBody.addEventListener('click', (e) => {
+            const btn = e.target.closest('[data-view-row]');
+            if (!btn) return;
+            openModuleModal(btn.getAttribute('data-view-row'));
+        });
+
+        document.addEventListener('click', (e) => {
+            if (e.target.closest('[data-close-modal="moduleDetailModal"]')) {
+                setModalVisible(false);
+                return;
+            }
+            const backdrop = e.target.closest('[data-modal-backdrop]');
+            if (backdrop && e.target === backdrop) {
+                setModalVisible(false);
+            }
+        });
+
+        document.addEventListener('keydown', (e) => {
+            if (e.key === 'Escape' && els.modal && !els.modal.classList.contains('hidden')) {
+                setModalVisible(false);
+            }
+        });
+
         async function init() {
             try {
                 const res = await fetch('/api/student/profile');
@@ -106,177 +765,9 @@
                 });
 
                 await loadData();
-            } catch (err) { console.error(err); }
-        }
-
-        async function loadData() {
-            try {
-                const res = await fetch('/api/student/roadmaps');
-                if (!res.ok) throw new Error('Failed to fetch roadmaps');
-                
-                const { myClass: fetchedClass, myCourses: fetchedCourses } = await res.json();
-                myClass = fetchedClass;
-                myCourses = fetchedCourses || [];
-
-                const selects = [
-                    document.getElementById('entitySelect'),
-                    document.getElementById('mobileEntitySelect')
-                ].filter(Boolean);
-
-                selects.forEach(select => {
-                    select.innerHTML = '<option value="">Choose a Roadmap...</option>';
-                    if (myClass) {
-                        const opt = document.createElement('option');
-                        opt.value = `class:${myClass._id}`;
-                        opt.textContent = `[Class] ${myClass.name}`;
-                        select.appendChild(opt);
-                    }
-                    myCourses.forEach(c => {
-                        const opt = document.createElement('option');
-                        opt.value = `course:${c._id}`;
-                        opt.textContent = `[Course] ${c.title}`;
-                        select.appendChild(opt);
-                    });
-                });
-
-                const handleSelection = (val) => {
-                    selects.forEach(s => { if (s.value !== val) s.value = val; });
-                    if (!val) return;
-                    const [type, id] = val.split(':');
-                    if (type === 'class') renderRoadmap(myClass, 'class');
-                    else renderRoadmap(myCourses.find(c => String(c._id) === String(id)), 'course');
-                };
-
-                selects.forEach(select => {
-                    select.onchange = (e) => handleSelection(e.target.value);
-                });
             } catch (err) {
-                console.error('Error loading roadmap data:', err);
-                showToast('Failed to load curriculum data', 'error');
-            }
-        }
-
-        document.getElementById('treeContainer')?.addEventListener('click', (e) => {
-            const btn = e.target.closest('button[data-scroll-target]');
-            if (!btn) return;
-            const target = document.getElementById(btn.dataset.scrollTarget);
-            if (target) target.scrollIntoView({ behavior: 'smooth' });
-        });
-
-        function renderRoadmap(data, type) {
-            if (!data) return;
-            activeRoadmap = { data, type };
-            
-            document.getElementById('emptyState').classList.add('hidden');
-            document.getElementById('roadmapContent').classList.remove('hidden');
-            
-            document.getElementById('roadmapTitle').textContent = type === 'course' ? data.title : data.name;
-            document.getElementById('roadmapOutline').textContent = type === 'course' ? (data.outline || 'Explore the journey ahead.') : (data.classOutline || 'General class milestones.');
-
-            const sections = type === 'course' ? (data.curriculumSections || []) : (data.classCurriculumSections || []);
-            const sectionsList = document.getElementById('sectionsList');
-            const treeContainer = document.getElementById('treeContainer');
-
-            // Render Sidebar Tree (CSP-safe event delegation)
-            treeContainer.innerHTML = sections.map((s, i) => `
-                <div class="mb-1">
-                    <button type="button" data-scroll-target="sec-${i}" class="w-full flex items-center gap-3 px-4 py-3 rounded-xl text-left hover:bg-gray-50 transition-all group">
-                        <span class="w-5 h-5 rounded-lg bg-gray-100 flex items-center justify-center text-[9px] font-black text-gray-400 group-hover:bg-blue-600 group-hover:text-white transition-all">${i + 1}</span>
-                        <span class="text-xs font-bold truncate flex-1">${escapeHtml(s.title)}</span>
-                    </button>
-                </div>
-            `).join('');
-
-            // Render Main List
-            sectionsList.innerHTML = sections.map((s, i) => `
-                <div id="sec-${i}" class="space-y-8">
-                    <div class="flex items-center gap-4">
-                        <div class="w-12 h-12 rounded-2xl bg-blue-600 text-white flex items-center justify-center text-xl font-black shadow-xl">
-                            ${i + 1}
-                        </div>
-                        <h3 class="text-2xl font-black text-gray-900">${escapeHtml(s.title)}</h3>
-                    </div>
-
-                    <div class="grid grid-cols-1 gap-6 md:pl-16">
-                        ${(s.modules || []).map(m => `
-                            <div class="bg-white p-8 rounded-[2rem] border border-gray-100 shadow-sm hover:shadow-xl transition-all duration-500 group">
-                                <div class="flex justify-between items-start mb-4">
-                                    <div>
-                                        <p class="text-[10px] font-black text-blue-600 uppercase tracking-widest mb-1">${escapeHtml(m.duration || 'Flexible Timing')}</p>
-                                        <h4 class="text-xl font-bold text-gray-900">${escapeHtml(m.title)}</h4>
-                                    </div>
-                                    <div class="w-10 h-10 rounded-full bg-gray-50 flex items-center justify-center text-gray-300 group-hover:text-blue-500 transition-colors">
-                                        <i class="fa-solid fa-check-circle"></i>
-                                    </div>
-                                </div>
-                                
-                                <p class="text-sm text-gray-500 leading-relaxed mb-6">${escapeHtml(m.description)}</p>
-
-                                ${m.daySchedules?.length ? `
-                                    <div class="mb-8 space-y-4">
-                                        <p class="text-[9px] font-black text-blue-600 uppercase tracking-[0.2em] mb-4">Daily Breakdown</p>
-                                        <div class="space-y-4 relative before:content-[''] before:absolute before:left-[11px] before:top-2 before:bottom-2 before:w-0.5 before:bg-blue-50">
-                                            ${m.daySchedules.map(d => `
-                                                <div class="flex gap-6 relative">
-                                                    <div class="w-6 h-6 rounded-full bg-white border-2 border-blue-500 flex items-center justify-center shrink-0 z-10">
-                                                        <div class="w-2 h-2 rounded-full bg-blue-500"></div>
-                                                    </div>
-                                                    <div class="flex-1">
-                                                        <div class="flex items-center gap-3 mb-1">
-                                                            <span class="text-[10px] font-black text-gray-400 uppercase tracking-widest">${escapeHtml(d.dayOfWeek)}</span>
-                                                            ${d.date ? `<span class="text-[10px] font-bold text-blue-400">${new Date(d.date).toLocaleDateString()}</span>` : ''}
-                                                        </div>
-                                                        <h5 class="font-bold text-gray-800 text-sm">${escapeHtml(d.topic)}</h5>
-                                                        ${d.description ? `<p class="text-xs text-gray-500 mt-1 leading-relaxed">${escapeHtml(d.description)}</p>` : ''}
-                                                    </div>
-                                                </div>
-                                            `).join('')}
-                                        </div>
-                                    </div>
-                                ` : ''}
-
-                                ${m.learningObjectives?.length ? `
-                                    <div class="mb-6 space-y-2">
-                                        <p class="text-[9px] font-black text-gray-400 uppercase tracking-widest">Key Outcomes</p>
-                                        <div class="flex flex-wrap gap-2">
-                                            ${m.learningObjectives.map(obj => `<span class="px-3 py-1 bg-gray-50 text-gray-600 text-[10px] font-bold rounded-lg border border-gray-100">${escapeHtml(obj)}</span>`).join('')}
-                                        </div>
-                                    </div>
-                                ` : ''}
-
-                                ${m.resources?.length ? `
-                                    <div class="pt-6 border-t border-gray-50">
-                                        <p class="text-[9px] font-black text-gray-400 uppercase tracking-widest mb-3">Downloadable Resources</p>
-                                        <div class="flex flex-wrap gap-3">
-                                            ${m.resources.filter(r => safeUrl(r?.url) !== '#').map(res => `
-                                                <a href="${escapeHtml(safeUrl(res.url))}" target="_blank" rel="noopener noreferrer" download class="flex items-center gap-3 px-4 py-2 bg-blue-50 text-blue-600 rounded-xl hover:bg-blue-600 hover:text-white transition-all shadow-sm group/btn">
-                                                    <i class="${getFileIcon(res.url)} text-sm"></i>
-                                                    <span class="text-xs font-bold">${escapeHtml(res.title || 'Resource')}</span>
-                                                    <i class="fa-solid fa-download text-[10px] opacity-0 group-hover/btn:opacity-100 transition-opacity"></i>
-                                                </a>
-                                            `).join('')}
-                                        </div>
-                                    </div>
-                                ` : ''}
-                            </div>
-                        `).join('')}
-                    </div>
-                </div>
-            `).join('');
-        }
-
-        function getFileIcon(url = '') {
-            const ext = url.split('.').pop().toLowerCase().split('?')[0];
-            switch (ext) {
-                case 'pdf': return 'fa-solid fa-file-pdf';
-                case 'doc':
-                case 'docx': return 'fa-solid fa-file-word';
-                case 'zip':
-                case 'rar': return 'fa-solid fa-file-zipper';
-                case 'jpg':
-                case 'jpeg':
-                case 'png': return 'fa-solid fa-file-image';
-                default: return 'fa-solid fa-file-lines';
+                console.error(err);
+                window.location.href = '/api/auth/login';
             }
         }
 

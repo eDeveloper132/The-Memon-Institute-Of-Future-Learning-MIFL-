@@ -620,7 +620,8 @@
             els.saveBtn.innerHTML = '<i class="fa-solid fa-spinner fa-spin mr-2"></i> Deploying...';
 
             try {
-                const res = await fetch(`/api/teacher/${activeEntity.type}s/${activeEntity.data._id}/curriculum`, {
+                const endpointType = activeEntity.type === 'class' ? 'classes' : 'courses';
+                const res = await fetch(`/api/teacher/${endpointType}/${encodeURIComponent(activeEntity.data._id)}/curriculum`, {
                     method: 'PATCH',
                     headers: { 'Content-Type': 'application/json' },
                     body: JSON.stringify(data)
@@ -628,6 +629,12 @@
                 if (res.ok) {
                     showToast('Roadmap deployed successfully!');
                     const updated = (await res.json())[activeEntity.type];
+                    if (activeEntity.type === 'course') {
+                        const idx = allCourses.findIndex(c => String(c._id) === String(updated._id));
+                        if (idx !== -1) allCourses[idx] = { ...allCourses[idx], ...updated };
+                    } else if (activeEntity.type === 'class') {
+                        myClass = { ...myClass, ...updated };
+                    }
                     openEntity(activeEntity.type, updated);
                 } else {
                     const err = await res.json().catch(() => ({}));

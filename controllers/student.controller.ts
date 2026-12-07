@@ -116,20 +116,55 @@ export const updateMyDetails = async (req: any, res: Response) => {
 export const enrollCourse = async (req: any, res: Response) => {
     try {
         const { courseId } = req.params;
+        const { batchId } = req.body || {};
         const studentId = String(req.user.id);
 
         if (!mongoose.Types.ObjectId.isValid(String(courseId))) {
             return res.status(400).json({ message: 'Invalid course ID' });
         }
+        if (batchId !== undefined && batchId !== null && batchId !== '' && !mongoose.Types.ObjectId.isValid(String(batchId))) {
+            return res.status(400).json({ message: 'Invalid batch ID' });
+        }
 
         const course: any = await Course.findById(courseId);
         if (!course) return res.status(404).json({ message: 'Course not found' });
+
+        const courseBatches = Array.isArray(course.batches) ? course.batches : [];
+        if (courseBatches.length === 0) {
+            return res.status(400).json({
+                message: 'No batches are available for this course yet. Enrollment requires selecting a course batch.',
+            });
+        }
+        if (batchId === undefined || batchId === null || batchId === '') {
+            return res.status(400).json({
+                message: 'A course batch must be selected before applying for this course',
+            });
+        }
+
+        const matched = courseBatches.find((b: any) => String(b._id) === String(batchId));
+        if (!matched) {
+            return res.status(400).json({ message: 'Selected batch does not belong to this course' });
+        }
+        const selectedBatch: { _id: mongoose.Types.ObjectId; name: string } = { _id: matched._id, name: matched.name };
 
         const alreadyEnrolled =
             course.enrolledStudents?.some((id: any) => String(id) === studentId) ||
             course.batches?.some((b: any) => b.students?.some((id: any) => String(id) === studentId));
         if (alreadyEnrolled) {
             return res.status(400).json({ message: 'Already enrolled in this Course' });
+        }
+
+        const insertPayload: Record<string, unknown> = {
+            student: studentId,
+            targetType: 'Course',
+            targetId: courseId,
+            status: 'pending',
+            feeAtTimeOfApplication: Number(course.enrollmentFee || 0),
+            appliedAt: new Date(),
+        };
+        if (selectedBatch) {
+            insertPayload.batchId = selectedBatch._id;
+            insertPayload.batchName = selectedBatch.name;
         }
 
         // Route course enrollment atomically through the canonical EnrollmentRequest workflow (no bypass, race-safe)
@@ -141,14 +176,7 @@ export const enrollCourse = async (req: any, res: Response) => {
                 status: 'pending',
             },
             {
-                $setOnInsert: {
-                    student: studentId,
-                    targetType: 'Course',
-                    targetId: courseId,
-                    status: 'pending',
-                    feeAtTimeOfApplication: Number(course.enrollmentFee || 0),
-                    appliedAt: new Date(),
-                },
+                $setOnInsert: insertPayload,
             },
             { upsert: true, new: true, includeResultMetadata: true }
         );
@@ -772,22 +800,61 @@ export const getMyNotices = async (req: any, res: Response) => {
 
 export const getMyRoadmaps = async (req: any, res: Response) => {
     try {
-        const studentId = req.user.id;
+        const studentId = String(req.user.id);
         const user = await User.findById(studentId).populate('currentClass');
         
         if (!user) return res.status(404).json({ message: 'User not found' });
 
         // Find courses where the student is directly enrolled OR enrolled via a batch
-        const myCourses = await Course.find({
+        const rawCourses = await Course.find({
             $or: [
                 { enrolledStudents: studentId },
                 { 'batches.students': studentId }
             ]
-        }).select('title outline curriculumSections');
+        })
+            .select('title code outline curriculumSections batches teacher updatedAt')
+            .populate('teacher', 'name');
+
+        const myCourses = (rawCourses || []).map((course: any) => {
+            const obj = typeof course.toObject === 'function' ? course.toObject() : { ...course };
+            const matchedBatch = (obj.batches || []).find((b: any) =>
+                Array.isArray(b.students) && b.students.some((sid: any) => String(sid) === studentId)
+            );
+            delete obj.batches;
+            return {
+                ...obj,
+                enrolledBatchName: matchedBatch?.name || null,
+            };
+        });
+
+        let rawClass: any = null;
+        if (user.currentClass) {
+            const classId = (user.currentClass as any)._id || user.currentClass;
+            rawClass = await Class.findById(classId)
+                .select('name section gradeLevel classOutline classCurriculumSections batches classTeacher updatedAt')
+                .populate('classTeacher', 'name');
+        } else {
+            rawClass = await Class.findOne({
+                $or: [
+                    { students: studentId },
+                    { 'batches.students': studentId }
+                ]
+            })
+                .select('name section gradeLevel classOutline classCurriculumSections batches classTeacher updatedAt')
+                .populate('classTeacher', 'name');
+        }
 
         let myClass = null;
-        if (user.currentClass) {
-            myClass = await Class.findById(user.currentClass._id).select('name classOutline classCurriculumSections');
+        if (rawClass) {
+            const obj = typeof rawClass.toObject === 'function' ? rawClass.toObject() : { ...rawClass };
+            const matchedBatch = (obj.batches || []).find((b: any) =>
+                Array.isArray(b.students) && b.students.some((sid: any) => String(sid) === studentId)
+            );
+            delete obj.batches;
+            myClass = {
+                ...obj,
+                enrolledBatchName: matchedBatch?.name || null,
+            };
         }
 
         res.status(200).json({ myClass, myCourses });

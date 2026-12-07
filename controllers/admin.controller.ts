@@ -44,12 +44,15 @@ function getRequestBaseUrl(req: Request): string {
 
 export const getAllUsers = async (req: Request, res: Response) => {
     try {
-        const { role, populate } = req.query;
+        const { role, populate, details } = req.query;
         const limit = parseAdminLimit(req.query.limit, 250, 500);
         const query = role ? { role } : {};
 
         if (role === 'parent') {
-            const parents = await User.find({ role: 'parent' }).sort({ createdAt: -1 }).limit(limit);
+            const parents = await User.find({ role: 'parent' })
+                .select('-emailVerificationToken')
+                .sort({ createdAt: -1 })
+                .limit(limit);
             const parentIds = parents.map((p) => p._id);
             // Single batched query eliminates N+1 parent -> children fetches
             const allChildren = parentIds.length > 0
@@ -69,12 +72,12 @@ export const getAllUsers = async (req: Request, res: Response) => {
             return res.status(200).json({ users: parentsWithChildren });
         }
 
-        let usersQuery = User.find(query as any);
+        let usersQuery = User.find(query as any).select('-emailVerificationToken');
 
         if (role === 'student' || populate === 'true') {
             usersQuery = usersQuery
                 .populate('currentClass', 'name gradeLevel')
-                .populate('parent', 'name email');
+                .populate('parent', 'name email phoneNumber');
         }
 
         if (role === 'teacher') {
@@ -82,8 +85,381 @@ export const getAllUsers = async (req: Request, res: Response) => {
         }
 
         const users = await usersQuery.sort({ createdAt: -1 }).limit(limit);
+
+        if (role === 'student' && details === 'true') {
+            if (users.length === 0) {
+                return res.status(200).json({ users: [] });
+            }
+
+            const studentIds = users.map((u) => u._id);
+            const studentIdSet = new Set(studentIds.map((id) => String(id)));
+            const classIds = Array.from(
+                new Set(
+                    users
+                        .map((u: any) => (u.currentClass?._id ? String(u.currentClass._id) : u.currentClass ? String(u.currentClass) : null))
+                        .filter((cid): cid is string => typeof cid === 'string' && mongoose.Types.ObjectId.isValid(cid))
+                )
+            );
+
+            // Batched parallel queries (zero N+1) for comprehensive student directory details
+            const [classes, courses, pendingRequests, feeAgg, attendanceAgg] = await Promise.all([
+                classIds.length > 0
+                    ? Class.find({ _id: { $in: classIds } }).select('batches')
+                    : Promise.resolve([]),
+                Course.find({
+                    $or: [
+                        { enrolledStudents: { $in: studentIds } },
+                        { 'batches.students': { $in: studentIds } },
+                    ],
+                }).select('title code enrolledStudents batches'),
+                EnrollmentRequest.find({
+                    student: { $in: studentIds },
+                    status: 'pending',
+                })
+                    .select('student targetType targetId batchId batchName createdAt')
+                    .populate('targetId', 'name title'),
+                Fee.aggregate([
+                    { $match: { student: { $in: studentIds } } },
+                    {
+                        $group: {
+                            _id: '$student',
+                            totalVouchers: { $sum: 1 },
+                            unpaidCount: {
+                                $sum: { $cond: [{ $ne: ['$status', 'paid'] }, 1, 0] },
+                            },
+                            overdueCount: {
+                                $sum: { $cond: [{ $eq: ['$status', 'overdue'] }, 1, 0] },
+                            },
+                            totalDue: {
+                                $sum: {
+                                    $cond: [
+                                        { $eq: ['$status', 'paid'] },
+                                        0,
+                                        { $max: [0, { $subtract: ['$amount', { $ifNull: ['$paidAmount', 0] }] }] },
+                                    ],
+                                },
+                            },
+                        },
+                    },
+                ]),
+                Attendance.aggregate([
+                    { $match: { student: { $in: studentIds } } },
+                    {
+                        $group: {
+                            _id: '$student',
+                            total: { $sum: 1 },
+                            present: { $sum: { $cond: [{ $eq: ['$status', 'present'] }, 1, 0] } },
+                            absent: { $sum: { $cond: [{ $eq: ['$status', 'absent'] }, 1, 0] } },
+                            late: { $sum: { $cond: [{ $eq: ['$status', 'late'] }, 1, 0] } },
+                            excused: { $sum: { $cond: [{ $eq: ['$status', 'excused'] }, 1, 0] } },
+                        },
+                    },
+                ]),
+            ]);
+
+            // Map classId + studentId -> classBatchName
+            const classBatchByKey = new Map<string, string>();
+            (classes as any[]).forEach((cls: any) => {
+                const cid = String(cls._id);
+                (cls.batches || []).forEach((batch: any) => {
+                    (batch.students || []).forEach((sid: any) => {
+                        const sKey = String(sid);
+                        if (studentIdSet.has(sKey)) {
+                            classBatchByKey.set(`${cid}:${sKey}`, batch.name || 'Unnamed Batch');
+                        }
+                    });
+                });
+            });
+
+            // Map studentId -> enrolledCourses (with exact course batch info)
+            const coursesByStudent = new Map<string, any[]>();
+            (courses as any[]).forEach((course: any) => {
+                const matchedStudentsInBatches = new Set<string>();
+                (course.batches || []).forEach((batch: any) => {
+                    (batch.students || []).forEach((sid: any) => {
+                        const sKey = String(sid);
+                        if (!studentIdSet.has(sKey)) return;
+                        matchedStudentsInBatches.add(sKey);
+                        const list = coursesByStudent.get(sKey) || [];
+                        list.push({
+                            _id: String(course._id),
+                            title: course.title,
+                            code: course.code || '',
+                            batchId: batch._id ? String(batch._id) : null,
+                            batchName: batch.name || null,
+                        });
+                        coursesByStudent.set(sKey, list);
+                    });
+                });
+
+                (course.enrolledStudents || []).forEach((sid: any) => {
+                    const sKey = String(sid);
+                    if (!studentIdSet.has(sKey) || matchedStudentsInBatches.has(sKey)) return;
+                    const list = coursesByStudent.get(sKey) || [];
+                    list.push({
+                        _id: String(course._id),
+                        title: course.title,
+                        code: course.code || '',
+                        batchId: null,
+                        batchName: null,
+                    });
+                    coursesByStudent.set(sKey, list);
+                });
+            });
+
+            // Map studentId -> pendingRequests
+            const pendingByStudent = new Map<string, any[]>();
+            (pendingRequests as any[]).forEach((reqDoc: any) => {
+                const sKey = String(reqDoc.student);
+                const list = pendingByStudent.get(sKey) || [];
+                list.push({
+                    _id: String(reqDoc._id),
+                    targetType: reqDoc.targetType,
+                    targetName: reqDoc.targetId?.title || reqDoc.targetId?.name || reqDoc.targetType,
+                    batchName: reqDoc.batchName || null,
+                    createdAt: reqDoc.createdAt || null,
+                });
+                pendingByStudent.set(sKey, list);
+            });
+
+            // Map studentId -> feeSummary
+            const feeByStudent = new Map<string, any>();
+            (feeAgg as any[]).forEach((row: any) => {
+                feeByStudent.set(String(row._id), {
+                    totalVouchers: row.totalVouchers || 0,
+                    unpaidCount: row.unpaidCount || 0,
+                    overdueCount: row.overdueCount || 0,
+                    totalDue: Math.round((row.totalDue || 0) * 100) / 100,
+                });
+            });
+
+            // Map studentId -> attendanceSummary
+            const attendanceByStudent = new Map<string, any>();
+            (attendanceAgg as any[]).forEach((row: any) => {
+                const total = row.total || 0;
+                const present = row.present || 0;
+                attendanceByStudent.set(String(row._id), {
+                    total,
+                    present,
+                    absent: row.absent || 0,
+                    late: row.late || 0,
+                    excused: row.excused || 0,
+                    percentage: total > 0 ? Math.round((present / total) * 100) : null,
+                });
+            });
+
+            const enrichedStudents = users.map((u: any) => {
+                const obj = typeof u.toObject === 'function' ? u.toObject() : { ...u };
+                const sKey = String(obj._id);
+                const cid = obj.currentClass?._id ? String(obj.currentClass._id) : obj.currentClass ? String(obj.currentClass) : null;
+                return {
+                    ...obj,
+                    classBatchName: cid ? (classBatchByKey.get(`${cid}:${sKey}`) || null) : null,
+                    enrolledCourses: coursesByStudent.get(sKey) || [],
+                    pendingRequests: pendingByStudent.get(sKey) || [],
+                    feeSummary: feeByStudent.get(sKey) || {
+                        totalVouchers: 0,
+                        unpaidCount: 0,
+                        overdueCount: 0,
+                        totalDue: 0,
+                    },
+                    attendanceSummary: attendanceByStudent.get(sKey) || {
+                        total: 0,
+                        present: 0,
+                        absent: 0,
+                        late: 0,
+                        excused: 0,
+                        percentage: null,
+                    },
+                };
+            });
+
+            return res.status(200).json({ users: enrichedStudents });
+        }
+
+        if (role === 'teacher' && details === 'true') {
+            if (users.length === 0) {
+                return res.status(200).json({ users: [] });
+            }
+
+            const teacherIds = users.map((u) => u._id);
+
+            // Batched parallel queries (zero N+1) for comprehensive faculty directory details
+            const [classes, courses, headedDepts, activeAssignments, attendanceAgg] = await Promise.all([
+                Class.find({ classTeacher: { $in: teacherIds } }).select(
+                    'name section gradeLevel students batches classTeacher classCurriculumSections classCurriculumLocked'
+                ),
+                Course.find({ teacher: { $in: teacherIds } }).select(
+                    'title code enrolledStudents batches teacher curriculumSections curriculumLocked'
+                ),
+                Department.find({ headOfDepartment: { $in: teacherIds } }).select('name code headOfDepartment'),
+                Assignment.find({ teacher: { $in: teacherIds }, isArchived: { $ne: true } }).select('_id teacher'),
+                Attendance.aggregate([
+                    { $match: { student: { $in: teacherIds } } },
+                    {
+                        $group: {
+                            _id: '$student',
+                            total: { $sum: 1 },
+                            present: { $sum: { $cond: [{ $eq: ['$status', 'present'] }, 1, 0] } },
+                            absent: { $sum: { $cond: [{ $eq: ['$status', 'absent'] }, 1, 0] } },
+                            late: { $sum: { $cond: [{ $eq: ['$status', 'late'] }, 1, 0] } },
+                            excused: { $sum: { $cond: [{ $eq: ['$status', 'excused'] }, 1, 0] } },
+                        },
+                    },
+                ]),
+            ]);
+
+            const assignmentIds = (activeAssignments as any[]).map((a: any) => a._id);
+            const assignmentOwnerById = new Map<string, string>();
+            const assignmentsCountByTeacher = new Map<string, number>();
+            (activeAssignments as any[]).forEach((a: any) => {
+                const tKey = String(a.teacher);
+                assignmentOwnerById.set(String(a._id), tKey);
+                assignmentsCountByTeacher.set(tKey, (assignmentsCountByTeacher.get(tKey) || 0) + 1);
+            });
+
+            const pendingGradingByTeacher = new Map<string, number>();
+            if (assignmentIds.length > 0) {
+                const submissionAgg = await Submission.aggregate([
+                    {
+                        $match: {
+                            assignment: { $in: assignmentIds },
+                            status: { $in: ['submitted', 'late'] },
+                        },
+                    },
+                    { $group: { _id: '$assignment', count: { $sum: 1 } } },
+                ]);
+                (submissionAgg as any[]).forEach((row: any) => {
+                    const tKey = assignmentOwnerById.get(String(row._id));
+                    if (!tKey) return;
+                    pendingGradingByTeacher.set(tKey, (pendingGradingByTeacher.get(tKey) || 0) + (row.count || 0));
+                });
+            }
+
+            const studentsReachedByTeacher = new Map<string, Set<string>>();
+            const addReachedStudent = (tKey: string, sid: any) => {
+                const set = studentsReachedByTeacher.get(tKey) || new Set<string>();
+                set.add(String(sid));
+                studentsReachedByTeacher.set(tKey, set);
+            };
+
+            const classesByTeacher = new Map<string, any[]>();
+            (classes as any[]).forEach((cls: any) => {
+                const tKey = String(cls.classTeacher);
+                const uniqueStudents = new Set<string>();
+                (cls.students || []).forEach((sid: any) => {
+                    uniqueStudents.add(String(sid));
+                    addReachedStudent(tKey, sid);
+                });
+                const batchNames: string[] = [];
+                (cls.batches || []).forEach((b: any) => {
+                    if (b?.name) batchNames.push(b.name);
+                    (b.students || []).forEach((sid: any) => {
+                        uniqueStudents.add(String(sid));
+                        addReachedStudent(tKey, sid);
+                    });
+                });
+                const curriculumModulesCount = (cls.classCurriculumSections || []).reduce(
+                    (sum: number, sec: any) => sum + ((sec?.modules || []).length),
+                    0
+                );
+                const list = classesByTeacher.get(tKey) || [];
+                list.push({
+                    _id: String(cls._id),
+                    name: cls.name,
+                    section: cls.section || '',
+                    gradeLevel: cls.gradeLevel || '',
+                    studentCount: uniqueStudents.size,
+                    batchNames,
+                    curriculumModulesCount,
+                    curriculumLocked: Boolean(cls.classCurriculumLocked),
+                });
+                classesByTeacher.set(tKey, list);
+            });
+
+            const coursesByTeacher = new Map<string, any[]>();
+            (courses as any[]).forEach((course: any) => {
+                const tKey = String(course.teacher);
+                const uniqueStudents = new Set<string>();
+                (course.enrolledStudents || []).forEach((sid: any) => {
+                    uniqueStudents.add(String(sid));
+                    addReachedStudent(tKey, sid);
+                });
+                const batchNames: string[] = [];
+                (course.batches || []).forEach((b: any) => {
+                    if (b?.name) batchNames.push(b.name);
+                    (b.students || []).forEach((sid: any) => {
+                        uniqueStudents.add(String(sid));
+                        addReachedStudent(tKey, sid);
+                    });
+                });
+                const curriculumModulesCount = (course.curriculumSections || []).reduce(
+                    (sum: number, sec: any) => sum + ((sec?.modules || []).length),
+                    0
+                );
+                const list = coursesByTeacher.get(tKey) || [];
+                list.push({
+                    _id: String(course._id),
+                    title: course.title,
+                    code: course.code || '',
+                    studentCount: uniqueStudents.size,
+                    batchNames,
+                    curriculumModulesCount,
+                    curriculumLocked: Boolean(course.curriculumLocked),
+                });
+                coursesByTeacher.set(tKey, list);
+            });
+
+            const headedDeptsByTeacher = new Map<string, any[]>();
+            (headedDepts as any[]).forEach((dept: any) => {
+                const tKey = String(dept.headOfDepartment);
+                const list = headedDeptsByTeacher.get(tKey) || [];
+                list.push({ _id: String(dept._id), name: dept.name, code: dept.code || '' });
+                headedDeptsByTeacher.set(tKey, list);
+            });
+
+            const attendanceByTeacher = new Map<string, any>();
+            (attendanceAgg as any[]).forEach((row: any) => {
+                const total = row.total || 0;
+                const present = row.present || 0;
+                attendanceByTeacher.set(String(row._id), {
+                    total,
+                    present,
+                    absent: row.absent || 0,
+                    late: row.late || 0,
+                    excused: row.excused || 0,
+                    percentage: total > 0 ? Math.round((present / total) * 100) : null,
+                });
+            });
+
+            const enrichedTeachers = users.map((u: any) => {
+                const obj = typeof u.toObject === 'function' ? u.toObject() : { ...u };
+                const tKey = String(obj._id);
+                return {
+                    ...obj,
+                    assignedClasses: classesByTeacher.get(tKey) || [],
+                    assignedCourses: coursesByTeacher.get(tKey) || [],
+                    headedDepartments: headedDeptsByTeacher.get(tKey) || [],
+                    assignmentsCount: assignmentsCountByTeacher.get(tKey) || 0,
+                    pendingGradingCount: pendingGradingByTeacher.get(tKey) || 0,
+                    totalStudentsReached: (studentsReachedByTeacher.get(tKey)?.size) || 0,
+                    attendanceSummary: attendanceByTeacher.get(tKey) || {
+                        total: 0,
+                        present: 0,
+                        absent: 0,
+                        late: 0,
+                        excused: 0,
+                        percentage: null,
+                    },
+                };
+            });
+
+            return res.status(200).json({ users: enrichedTeachers });
+        }
+
         res.status(200).json({ users });
     } catch (error) {
+        console.error('[Admin] getAllUsers error:', error);
         res.status(500).json({ message: 'Internal server error' });
     }
 };
@@ -2135,7 +2511,8 @@ export const processEnrollmentRequest = async (req: any, res: Response) => {
             });
         }
 
-        // Revalidate target existence, capacity, and one-active-class invariant BEFORE claiming approval
+        // Revalidate target existence, capacity, course batch, and one-active-class invariant BEFORE claiming approval
+        let resolvedCourseBatch: { _id: mongoose.Types.ObjectId; name: string } | null = null;
         if (status === 'approved') {
             if (existingRequest.targetType === 'Class') {
                 const [targetClass, studentRecord] = await Promise.all([
@@ -2174,24 +2551,47 @@ export const processEnrollmentRequest = async (req: any, res: Response) => {
                     });
                 }
             } else {
-                const targetCourse = await Course.findById(existingRequest.targetId).select('title teacher');
+                const effectiveBatchId = existingRequest.batchId || req.body?.batchId;
+                if (!effectiveBatchId) {
+                    return res.status(400).json({
+                        message: 'A course batch is required to approve course enrollment. Course-only enrollment is not allowed.',
+                    });
+                }
+                if (!mongoose.Types.ObjectId.isValid(String(effectiveBatchId))) {
+                    return res.status(400).json({ message: 'Invalid course batch ID' });
+                }
+
+                const targetCourse = await Course.findById(existingRequest.targetId).select('title teacher batches');
                 if (!targetCourse) {
                     return res.status(404).json({ message: 'Target course no longer exists' });
                 }
+
+                const matchedBatch = (targetCourse.batches || []).find(
+                    (b: any) => String(b._id) === String(effectiveBatchId)
+                );
+                if (!matchedBatch) {
+                    return res.status(409).json({
+                        message: `Requested batch "${existingRequest.batchName || effectiveBatchId}" no longer exists in this course`,
+                    });
+                }
+                resolvedCourseBatch = { _id: (matchedBatch as any)._id, name: matchedBatch.name };
             }
         }
 
         // Atomically claim the pending request so concurrent/duplicate decisions return 409 Conflict
         const processedAt = new Date();
+        const claimUpdate: Record<string, unknown> = {
+            status,
+            processedAt,
+            processedBy: req.user.id,
+        };
+        if (resolvedCourseBatch) {
+            claimUpdate.batchId = resolvedCourseBatch._id;
+            claimUpdate.batchName = resolvedCourseBatch.name;
+        }
         const request = await EnrollmentRequest.findOneAndUpdate(
             { _id: id, status: 'pending' },
-            {
-                $set: {
-                    status,
-                    processedAt,
-                    processedBy: req.user.id,
-                },
-            },
+            { $set: claimUpdate },
             { new: true }
         );
 
@@ -2297,14 +2697,36 @@ export const processEnrollmentRequest = async (req: any, res: Response) => {
                         changedBy: req.user.id
                     });
                 } else {
-                    const updatedCourse = await Course.findByIdAndUpdate(
-                        request.targetId,
-                        { $addToSet: { enrolledStudents: request.student } },
-                        { new: true }
+                    const targetBatchId = resolvedCourseBatch?._id || request.batchId;
+                    if (!targetBatchId) {
+                        await rollbackRequestToPending();
+                        return res.status(400).json({
+                            message: 'A course batch is required to approve course enrollment. Course-only enrollment is not allowed.',
+                        });
+                    }
+                    const courseBatchFilter: Record<string, unknown> = {
+                        _id: request.targetId,
+                        'batches._id': targetBatchId,
+                    };
+                    const courseBatchUpdate: Record<string, unknown> = {
+                        $addToSet: {
+                            enrolledStudents: request.student,
+                            'batches.$[b].students': request.student,
+                        },
+                    };
+                    const updatedCourse = await Course.findOneAndUpdate(
+                        courseBatchFilter,
+                        courseBatchUpdate,
+                        {
+                            arrayFilters: [{ 'b._id': targetBatchId }],
+                            new: true,
+                        }
                     );
                     if (!updatedCourse) {
                         await rollbackRequestToPending();
-                        return res.status(404).json({ message: 'Target course no longer exists' });
+                        return res.status(409).json({
+                            message: 'Target course or requested batch no longer exists',
+                        });
                     }
                 }
             } catch (membershipErr) {
@@ -2333,7 +2755,8 @@ export const processEnrollmentRequest = async (req: any, res: Response) => {
                 : Course.findById(request.targetId).select('title teacher'),
         ]);
 
-        const targetName = (targetDoc as any)?.name || (targetDoc as any)?.title || request.targetType;
+        const rawTargetName = (targetDoc as any)?.name || (targetDoc as any)?.title || request.targetType;
+        const targetName = request.batchName ? `${rawTargetName} (Batch: ${request.batchName})` : rawTargetName;
         const teacherId = (targetDoc as any)?.classTeacher || (targetDoc as any)?.teacher;
         const statusLabel = status === 'approved' ? 'Approved' : 'Denied';
         const baseUrl = getRequestBaseUrl(req);
