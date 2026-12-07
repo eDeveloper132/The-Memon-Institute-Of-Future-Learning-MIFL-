@@ -6,7 +6,7 @@
     <title>Faculty Attendance Oversight - Admin</title>
     <script src="https://cdn.tailwindcss.com"></script>
     <link href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.0.0/css/all.min.css" rel="stylesheet">
-    <script src="/components/ui-components.js?v=1.6" type="module" defer></script>
+    <script src="/components/ui-components.js?v=1.7" type="module" defer></script>
 </head>
 <body class="bg-gray-100 min-h-screen">
     
@@ -42,7 +42,7 @@
         </div>
 
         <div class="bg-white rounded-3xl shadow-sm border border-gray-100 overflow-hidden">
-            <div id="logTable" class="divide-y divide-gray-100">
+            <div id="logTable" class="divide-y divide-gray-100" data-printable-table="Faculty Attendance Log" data-print-columns="Faculty Member,Email,Time Log,Status">
                 <div class="p-20 text-center text-gray-400 italic">
                     Initializing faculty logs...
                 </div>
@@ -98,7 +98,7 @@
     </div>
 
     <script type="module">
-        import { showToast } from '/components/ui-components.js?v=1.6';
+        import { showToast } from '/components/ui-components.js?v=1.7';
 
         // DOM References
         const dateSelect = document.getElementById('dateSelect');
@@ -238,28 +238,30 @@
                 const checkOutTime = r.checkOut ? new Date(r.checkOut).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) : '---';
                 const id = escapeHtml(String(r._id));
                 
+                const timeLogLabel = r.checkOut ? `${checkInTime} - ${checkOutTime}` : checkInTime;
+
                 return `
-                    <div class="flex justify-between items-center p-6 hover:bg-gray-50 transition group border-b border-gray-50 last:border-0">
+                    <div data-print-row class="flex justify-between items-center p-6 hover:bg-gray-50 transition group border-b border-gray-50 last:border-0">
                         <div class="flex items-center gap-4">
                             <div class="w-14 h-14 rounded-2xl bg-green-100 text-green-700 flex items-center justify-center font-bold text-xl border border-green-200 shadow-sm uppercase">
                                 ${escapeHtml((r.student?.name || '?')[0])}
                             </div>
                             <div>
-                                <h4 class="font-bold text-gray-900 group-hover:text-green-700 transition-colors">${escapeHtml(r.student?.name || 'Unknown Faculty')}</h4>
+                                <h4 data-print-cell class="font-bold text-gray-900 group-hover:text-green-700 transition-colors">${escapeHtml(r.student?.name || 'Unknown Faculty')}</h4>
                                 <div class="flex items-center gap-2 mt-1">
-                                    <span class="text-[10px] bg-gray-100 text-gray-500 px-2 py-0.5 rounded font-mono font-bold tracking-tight">${escapeHtml(r.student?.email || '')}</span>
+                                    <span data-print-cell class="text-[10px] bg-gray-100 text-gray-500 px-2 py-0.5 rounded font-mono font-bold tracking-tight">${escapeHtml(r.student?.email || '')}</span>
                                 </div>
                             </div>
                         </div>
                         <div class="flex items-center gap-8">
-                            <div class="text-right hidden md:block">
+                            <div data-print-cell data-print-value="${escapeHtml(timeLogLabel)}" class="text-right hidden md:block">
                                 <p class="text-[10px] text-gray-400 uppercase font-black tracking-widest mb-1">Precise Time</p>
                                 <p class="text-xs font-bold text-gray-700">
                                     <i class="fa-solid fa-clock-rotate-left mr-1 text-green-500"></i> ${escapeHtml(checkInTime)}
                                     ${r.checkOut ? `<span class="mx-1 text-gray-300">→</span> <i class="fa-solid fa-right-from-bracket mr-1 text-red-400"></i> ${escapeHtml(checkOutTime)}` : ''}
                                 </p>
                             </div>
-                            <span class="px-4 py-1.5 rounded-xl text-[10px] font-black uppercase tracking-widest border shadow-sm
+                            <span data-print-cell class="px-4 py-1.5 rounded-xl text-[10px] font-black uppercase tracking-widest border shadow-sm
                                 ${r.status === 'present' ? 'bg-green-50 text-green-700 border-green-200' : 
                                   r.status === 'absent' ? 'bg-red-50 text-red-700 border-red-200' : 
                                   'bg-yellow-50 text-yellow-700 border-yellow-200'}">

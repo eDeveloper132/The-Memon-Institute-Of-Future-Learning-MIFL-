@@ -1109,3 +1109,436 @@ const startPollingFallback = (user: any, updateStatus: Function) => {
 };
 
 (window as any).initSocket = initSocket;
+
+/**
+ * ADMIN PORTAL TABLE PRINT EXPORT ENGINE
+ * Automatically attaches an "Export / Print" button above every table on /protected/admin/*
+ * and prints clean, executive-ready HTML via a hidden same-origin iframe (popup-blocker safe).
+ */
+
+export interface PrintableTableData {
+    headers: string[];
+    rows: string[][];
+}
+
+function extractCleanCellText(cell: HTMLElement): string {
+    // Handle cells whose primary value is an inline <select> (e.g. legacy batch selector)
+    const selects = cell.querySelectorAll ? Array.from(cell.querySelectorAll('select')) : [];
+    const clone = cell.cloneNode(true) as HTMLElement;
+
+    if (clone.querySelectorAll) {
+        // Remove screen-reader-only / hidden elements and interactive icon-only buttons
+        clone.querySelectorAll('script, style, [aria-hidden="true"], .hidden, [data-no-print]').forEach((el) => el.remove());
+
+        const cloneSelects = Array.from(clone.querySelectorAll('select'));
+        cloneSelects.forEach((sel, idx) => {
+            const orig = selects[idx] as HTMLSelectElement | undefined;
+            const selectedText = orig && orig.selectedIndex >= 0
+                ? (orig.options[orig.selectedIndex]?.text || '').trim()
+                : '';
+            const span = document.createElement('span');
+            span.textContent = selectedText && !/^select\b/i.test(selectedText) ? selectedText : '—';
+            sel.replaceWith(span);
+        });
+
+        // Replace buttons with their visible text (if meaningful) or remove icon-only action buttons
+        clone.querySelectorAll('button').forEach((btn) => {
+            const txt = (btn.textContent || '').replace(/\s+/g, ' ').trim();
+            if (!txt) {
+                btn.remove();
+            } else {
+                const span = document.createElement('span');
+                span.textContent = txt;
+                btn.replaceWith(span);
+            }
+        });
+    }
+
+    const rawText = (clone.innerText ?? clone.textContent ?? '')
+        .replace(/\r/g, '')
+        .split('\n')
+        .map((line) => line.replace(/\s+/g, ' ').trim())
+        .filter(Boolean)
+        .join('\n');
+
+    return rawText || '—';
+}
+
+export function extractTablePrintData(targetEl: HTMLElement): PrintableTableData {
+    // 1. Custom tabular log container ([data-printable-table])
+    if (targetEl.hasAttribute('data-printable-table')) {
+        const colAttr = targetEl.getAttribute('data-print-columns') || '';
+        const headers = colAttr
+            .split(',')
+            .map((h) => h.trim())
+            .filter(Boolean);
+        const rowEls = Array.from(targetEl.querySelectorAll('[data-print-row]')) as HTMLElement[];
+        const rows = rowEls.map((rowEl) => {
+            const cells = Array.from(rowEl.querySelectorAll('[data-print-cell]')) as HTMLElement[];
+            return cells.map((c) => {
+                const explicit = c.getAttribute('data-print-value');
+                return explicit !== null ? explicit.trim() || '—' : extractCleanCellText(c);
+            });
+        });
+        return { headers, rows };
+    }
+
+    // 2. Standard HTML <table>
+    const headerCells = Array.from(targetEl.querySelectorAll('thead th')) as HTMLElement[];
+    const excludedIndices = new Set<number>();
+    const headers: string[] = [];
+
+    headerCells.forEach((th, index) => {
+        const label = (th.textContent || '').replace(/\s+/g, ' ').trim();
+        if (/^actions?$/i.test(label) || th.hasAttribute('data-no-print')) {
+            excludedIndices.add(index);
+        } else {
+            headers.push(label || `Column ${index + 1}`);
+        }
+    });
+
+    const bodyRows = Array.from(targetEl.querySelectorAll('tbody tr')) as HTMLElement[];
+    const rows: string[][] = [];
+
+    bodyRows.forEach((tr) => {
+        if (tr.classList?.contains('hidden')) return;
+        const cells = Array.from(tr.querySelectorAll('td, th')) as HTMLElement[];
+        if (cells.length === 0) return;
+
+        // Skip full-width loading / empty / error placeholder rows (single cell with colspan > 1)
+        const firstCell = cells[0];
+        if (cells.length === 1 && firstCell && Number(firstCell.getAttribute('colspan') || 1) > 1) {
+            return;
+        }
+
+        const rowValues: string[] = [];
+        cells.forEach((cell, idx) => {
+            if (excludedIndices.has(idx) || cell.hasAttribute('data-no-print')) return;
+            rowValues.push(extractCleanCellText(cell));
+        });
+
+        if (rowValues.length > 0) {
+            rows.push(rowValues);
+        }
+    });
+
+    return { headers, rows };
+}
+
+export function buildPrintableTableHtml(
+    title: string,
+    headers: string[],
+    rows: string[][],
+    metaLines: string[] = []
+): string {
+    const safeTitle = escapeUiHtml(title || 'Admin Report');
+    const generatedAt = escapeUiHtml(
+        new Date().toLocaleString(undefined, {
+            year: 'numeric',
+            month: 'short',
+            day: 'numeric',
+            hour: '2-digit',
+            minute: '2-digit',
+        })
+    );
+
+    const metaHtml = [
+        `Generated: ${generatedAt}`,
+        `Records: ${rows.length}`,
+        ...metaLines.filter(Boolean).map((m) => escapeUiHtml(m)),
+    ]
+        .map((item) => `<span>${item}</span>`)
+        .join('<span class="sep">&bull;</span>');
+
+    const headerHtml = headers
+        .map((h) => `<th>${escapeUiHtml(h)}</th>`)
+        .join('');
+
+    const bodyHtml = rows
+        .map(
+            (row, idx) =>
+                `<tr class="${idx % 2 === 1 ? 'alt' : ''}">` +
+                row
+                    .map((cell) => `<td>${escapeUiHtml(cell).replace(/\n/g, '<br>')}</td>`)
+                    .join('') +
+                '</tr>'
+        )
+        .join('');
+
+    return `<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <title>${safeTitle} - MIFL Print Export</title>
+    <style>
+        @page { size: auto; margin: 12mm; }
+        * { box-sizing: border-box; }
+        body {
+            font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Arial, sans-serif;
+            color: #111827;
+            margin: 0;
+            padding: 0;
+            font-size: 11px;
+            line-height: 1.45;
+        }
+        .header {
+            border-bottom: 2px solid #1e3a8a;
+            padding-bottom: 10px;
+            margin-bottom: 14px;
+            display: flex;
+            justify-content: space-between;
+            align-items: flex-end;
+            gap: 16px;
+        }
+        .brand {
+            font-size: 10px;
+            font-weight: 800;
+            letter-spacing: 0.08em;
+            text-transform: uppercase;
+            color: #1d4ed8;
+            margin-bottom: 3px;
+        }
+        h1 {
+            margin: 0;
+            font-size: 18px;
+            font-weight: 800;
+            color: #0f172a;
+        }
+        .meta {
+            font-size: 10px;
+            color: #475569;
+            margin-top: 6px;
+            display: flex;
+            flex-wrap: wrap;
+            gap: 6px;
+            align-items: center;
+        }
+        .meta .sep { color: #cbd5e1; }
+        table {
+            width: 100%;
+            border-collapse: collapse;
+            table-layout: auto;
+        }
+        thead { display: table-header-group; }
+        tr { page-break-inside: avoid; break-inside: avoid; }
+        th {
+            background: #f1f5f9;
+            color: #334155;
+            font-size: 9.5px;
+            font-weight: 800;
+            text-transform: uppercase;
+            letter-spacing: 0.05em;
+            text-align: left;
+            padding: 7px 8px;
+            border: 1px solid #cbd5e1;
+        }
+        td {
+            padding: 6px 8px;
+            border: 1px solid #e2e8f0;
+            vertical-align: top;
+            word-break: break-word;
+        }
+        tr.alt td { background: #f8fafc; }
+        .footer {
+            margin-top: 14px;
+            padding-top: 8px;
+            border-top: 1px solid #e2e8f0;
+            font-size: 9.5px;
+            color: #64748b;
+            display: flex;
+            justify-content: space-between;
+        }
+    </style>
+</head>
+<body>
+    <div class="header">
+        <div>
+            <div class="brand">The Memon Institute of Future Learning (MIFL) &mdash; Admin Portal</div>
+            <h1>${safeTitle}</h1>
+            <div class="meta">${metaHtml}</div>
+        </div>
+    </div>
+    <table>
+        <thead><tr>${headerHtml}</tr></thead>
+        <tbody>${bodyHtml}</tbody>
+    </table>
+    <div class="footer">
+        <span>MIFL Official Administrative Export</span>
+        <span>Printed on ${generatedAt}</span>
+    </div>
+</body>
+</html>`;
+}
+
+function resolveTableTitle(targetEl: HTMLElement): string {
+    const explicit = targetEl.getAttribute('data-print-title') || targetEl.getAttribute('data-printable-table');
+    if (explicit && explicit.trim()) return explicit.trim();
+
+    const heading = document.querySelector('main h2, main h1');
+    if (heading && heading.textContent?.trim()) return heading.textContent.trim();
+
+    const navTitle = document.querySelector('ui-navbar')?.getAttribute('title');
+    if (navTitle && navTitle.trim()) return navTitle.trim();
+
+    return document.title.replace(/\s*-\s*(MIFL|Admin).*$/i, '').trim() || 'Admin Table Export';
+}
+
+function collectActivePageMeta(): string[] {
+    const meta: string[] = [];
+    const dateInput = document.getElementById('dateSelect') as HTMLInputElement | null;
+    if (dateInput?.value) meta.push(`Date: ${dateInput.value}`);
+
+    const searchInput = document.getElementById('searchInput') as HTMLInputElement | null;
+    if (searchInput?.value?.trim()) meta.push(`Search: "${searchInput.value.trim()}"`);
+
+    const selects = Array.from(document.querySelectorAll('main select')) as HTMLSelectElement[];
+    selects.forEach((sel) => {
+        if (sel.closest('table') || sel.closest('[data-modal-backdrop]')) return;
+        if (!sel.value) return;
+        const label = sel.options[sel.selectedIndex]?.text?.trim();
+        if (label && !/^all\b/i.test(label)) {
+            meta.push(`Filter: ${label}`);
+        }
+    });
+
+    return meta;
+}
+
+export function exportTableAsPrint(
+    targetEl: HTMLElement,
+    options?: { title?: string; metaLines?: string[] }
+): boolean {
+    if (!targetEl) return false;
+    const { headers, rows } = extractTablePrintData(targetEl);
+
+    if (rows.length === 0) {
+        showToast('No records available in this table to print', 'info');
+        return false;
+    }
+
+    const title = options?.title || resolveTableTitle(targetEl);
+    const metaLines = options?.metaLines ?? collectActivePageMeta();
+    const html = buildPrintableTableHtml(title, headers, rows, metaLines);
+
+    // Hidden same-origin iframe avoids browser popup blockers and keeps CSP clean
+    const iframe = document.createElement('iframe');
+    iframe.setAttribute('aria-hidden', 'true');
+    iframe.style.position = 'fixed';
+    iframe.style.right = '0';
+    iframe.style.bottom = '0';
+    iframe.style.width = '0';
+    iframe.style.height = '0';
+    iframe.style.border = '0';
+    iframe.style.opacity = '0';
+    iframe.style.pointerEvents = 'none';
+
+    let cleanedUp = false;
+    const cleanup = () => {
+        if (cleanedUp) return;
+        cleanedUp = true;
+        iframe.remove();
+    };
+
+    iframe.onload = () => {
+        const win = iframe.contentWindow;
+        if (!win) {
+            cleanup();
+            showToast('Unable to open print preview', 'error');
+            return;
+        }
+        win.addEventListener('afterprint', cleanup, { once: true });
+        setTimeout(() => {
+            try {
+                win.focus();
+                win.print();
+            } catch (err) {
+                console.error('[Print Export] Print failed:', err);
+                showToast('Unable to trigger print dialog', 'error');
+                cleanup();
+            }
+        }, 120);
+        // Fallback cleanup if browser does not fire afterprint
+        setTimeout(cleanup, 60000);
+    };
+
+    document.body.appendChild(iframe);
+    const doc = iframe.contentDocument || iframe.contentWindow?.document;
+    if (doc) {
+        doc.open();
+        doc.write(html);
+        doc.close();
+    } else {
+        iframe.srcdoc = html;
+    }
+    return true;
+}
+
+function attachPrintToolbarToTable(targetEl: HTMLElement): void {
+    if (targetEl.getAttribute('data-print-enhanced') === 'true') return;
+    if (targetEl.hasAttribute('data-no-print-export') || targetEl.closest('[data-no-print-export]')) return;
+
+    targetEl.setAttribute('data-print-enhanced', 'true');
+
+    // Place toolbar cleanly inside the card wrapper (just above overflow-x-auto if present)
+    const overflowWrapper = targetEl.parentElement?.classList.contains('overflow-x-auto')
+        ? targetEl.parentElement
+        : targetEl;
+    const host = overflowWrapper.parentElement;
+    if (!host) return;
+
+    const toolbar = document.createElement('div');
+    toolbar.setAttribute('data-print-toolbar', 'true');
+    toolbar.className = 'flex flex-wrap items-center justify-between gap-2 px-5 py-3 bg-gray-50/80 border-b border-gray-200 print:hidden';
+
+    const label = document.createElement('div');
+    label.className = 'text-xs font-bold text-gray-500 uppercase tracking-wider flex items-center gap-2';
+    const icon = document.createElement('i');
+    icon.className = 'fa-solid fa-table text-gray-400';
+    const labelText = document.createElement('span');
+    labelText.textContent = resolveTableTitle(targetEl);
+    label.appendChild(icon);
+    label.appendChild(labelText);
+
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.setAttribute('data-print-export-btn', 'true');
+    btn.className = 'inline-flex items-center gap-2 px-3.5 py-1.5 rounded-lg bg-slate-800 text-white hover:bg-slate-900 text-xs font-bold shadow-sm transition active:scale-95 cursor-pointer';
+    const btnIcon = document.createElement('i');
+    btnIcon.className = 'fa-solid fa-print';
+    const btnText = document.createElement('span');
+    btnText.textContent = 'Export / Print';
+    btn.appendChild(btnIcon);
+    btn.appendChild(btnText);
+
+    btn.addEventListener('click', () => {
+        exportTableAsPrint(targetEl);
+    });
+
+    toolbar.appendChild(label);
+    toolbar.appendChild(btn);
+    host.insertBefore(toolbar, overflowWrapper);
+}
+
+export function initAdminTablePrintExports(): void {
+    if (typeof window === 'undefined' || typeof document === 'undefined') return;
+    if (!window.location?.pathname?.startsWith('/protected/admin/')) return;
+
+    const scan = () => {
+        const targets = document.querySelectorAll('table, [data-printable-table]');
+        targets.forEach((el) => attachPrintToolbarToTable(el as HTMLElement));
+    };
+
+    if (document.readyState === 'loading') {
+        document.addEventListener('DOMContentLoaded', scan, { once: true });
+    } else {
+        scan();
+    }
+
+    if (typeof MutationObserver !== 'undefined' && document.body) {
+        const observer = new MutationObserver(() => scan());
+        observer.observe(document.body, { childList: true, subtree: true });
+    }
+}
+
+(window as any).exportTableAsPrint = exportTableAsPrint;
+initAdminTablePrintExports();

@@ -1436,5 +1436,113 @@ describe('Admin Portal Audit Remediations (Isolated Mocked Unit Tests)', () => {
                 attendanceSummary: { total: 20, present: 19, absent: 0, late: 1, excused: 0, percentage: 95 },
             });
         });
+
+        it('builds XSS-safe printable HTML and extracts clean table rows without Actions column or placeholder rows', async () => {
+            const prevGlobals = {
+                window: (globalThis as any).window,
+                document: (globalThis as any).document,
+                HTMLElement: (globalThis as any).HTMLElement,
+                customElements: (globalThis as any).customElements,
+            };
+
+            (globalThis as any).HTMLElement = class {};
+            (globalThis as any).customElements = { get: () => true, define: jest.fn() };
+            (globalThis as any).window = {};
+            (globalThis as any).document = {
+                getElementById: () => null,
+                createElement: () => ({}),
+                body: {},
+            };
+
+            try {
+                const { buildPrintableTableHtml, extractTablePrintData } = await import('../public/components/ui-components.js');
+
+                // 1. Printable HTML escapes XSS payloads in title, headers, cells, and metadata
+                const html = buildPrintableTableHtml(
+                    'Student <script>alert(1)</script> Directory',
+                    ['Name', 'Course & Batch'],
+                    [['Aisha\n<b>ID: 101</b>', 'Web Dev — Morning']],
+                    ['Search: "<img onerror=1>"']
+                );
+                expect(html).not.toContain('<script>alert(1)</script>');
+                expect(html).toContain('&lt;script&gt;alert(1)&lt;/script&gt;');
+                expect(html).toContain('&lt;b&gt;ID: 101&lt;/b&gt;');
+                expect(html).toContain('Aisha<br>&lt;b&gt;ID: 101&lt;/b&gt;');
+                expect(html).toContain('Course &amp; Batch');
+                expect(html).toContain('Records: 1');
+                expect(html).toContain('@page');
+
+                // 2. Standard <table> extraction strips Actions column and skips colspan placeholder row
+                const makeCell = (text: string, attrs: Record<string, string> = {}) => {
+                    const cell: any = {
+                        textContent: text,
+                        innerText: text,
+                        hasAttribute: (k: string) => k in attrs,
+                        getAttribute: (k: string) => attrs[k] ?? null,
+                        querySelectorAll: () => [],
+                        cloneNode: () => cell,
+                    };
+                    return cell;
+                };
+                const makeRow = (cells: any[]) => ({
+                    classList: { contains: () => false },
+                    querySelectorAll: () => cells,
+                });
+
+                const fakeTable: any = {
+                    hasAttribute: () => false,
+                    querySelectorAll: (sel: string) => {
+                        if (sel === 'thead th') {
+                            return [makeCell('Student'), makeCell('Status'), makeCell('Actions')];
+                        }
+                        if (sel === 'tbody tr') {
+                            return [
+                                makeRow([makeCell('No matching records', { colspan: '3' })]),
+                                makeRow([makeCell('Bilal Ahmed'), makeCell('Active'), makeCell('Edit Delete')]),
+                            ];
+                        }
+                        return [];
+                    },
+                };
+
+                const extractedTable = extractTablePrintData(fakeTable);
+                expect(extractedTable).toEqual({
+                    headers: ['Student', 'Status'],
+                    rows: [['Bilal Ahmed', 'Active']],
+                });
+
+                // 3. [data-printable-table] extraction (attendance log tables)
+                const fakeLogContainer: any = {
+                    hasAttribute: (k: string) => k === 'data-printable-table',
+                    getAttribute: (k: string) =>
+                        k === 'data-print-columns' ? 'Student, ID, Status' : 'Student Attendance Log',
+                    querySelectorAll: (sel: string) => {
+                        if (sel === '[data-print-row]') {
+                            return [
+                                {
+                                    querySelectorAll: () => [
+                                        makeCell('Zara Khan'),
+                                        makeCell('ID: 441', { 'data-print-value': '441' }),
+                                        makeCell('present'),
+                                    ],
+                                },
+                            ];
+                        }
+                        return [];
+                    },
+                };
+
+                const extractedLog = extractTablePrintData(fakeLogContainer);
+                expect(extractedLog).toEqual({
+                    headers: ['Student', 'ID', 'Status'],
+                    rows: [['Zara Khan', '441', 'present']],
+                });
+            } finally {
+                (globalThis as any).window = prevGlobals.window;
+                (globalThis as any).document = prevGlobals.document;
+                (globalThis as any).HTMLElement = prevGlobals.HTMLElement;
+                (globalThis as any).customElements = prevGlobals.customElements;
+            }
+        });
     });
 });

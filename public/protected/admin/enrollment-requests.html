@@ -6,7 +6,7 @@
     <title>Enrollment Requests - MIFL Admin</title>
     <script src="https://cdn.tailwindcss.com"></script>
     <link href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.0.0/css/all.min.css" rel="stylesheet">
-    <script src="/components/ui-components.js?v=1.6" type="module" defer></script>
+    <script src="/components/ui-components.js?v=1.7" type="module" defer></script>
 </head>
 <body class="bg-gray-100 min-h-screen">
     
@@ -29,7 +29,7 @@
             </div>
 
             <div class="overflow-x-auto">
-                <table class="w-full text-left">
+                <table class="w-full text-left" data-print-title="Enrollment Requests">
                     <thead class="bg-gray-50 text-gray-400 text-[10px] uppercase font-black tracking-widest">
                         <tr>
                             <th class="px-8 py-4">Student</th>
@@ -58,7 +58,7 @@
     </main>
 
     <script type="module">
-        import { showToast } from '/components/ui-components.js?v=1.6';
+        import { showToast } from '/components/ui-components.js?v=1.7';
 
         const escapeHtml = (val) => String(val ?? '')
             .replace(/&/g, '&amp;')
