@@ -16,12 +16,56 @@ function escapeUiHtml(value: unknown): string {
     });
 }
 
+/**
+ * Pure Priority+ calculation for responsive laptop/desktop navbar links.
+ * Returns how many leading links fit cleanly inside `containerWidth` without
+ * horizontal overflow; when not all links fit, reserves space for the "More" button.
+ */
+export function computeVisibleNavLinkCount(
+    containerWidth: number,
+    itemWidths: number[],
+    moreBtnWidth = 88,
+    gapPx = 4
+): number {
+    if (!Array.isArray(itemWidths) || itemWidths.length === 0) return 0;
+    if (!Number.isFinite(containerWidth) || containerWidth <= 0) return 0;
+
+    const totalWidth = itemWidths.reduce(
+        (sum, w, idx) => sum + Math.max(0, w) + (idx > 0 ? gapPx : 0),
+        0
+    );
+    if (totalWidth <= containerWidth) {
+        return itemWidths.length;
+    }
+
+    const available = Math.max(0, containerWidth - Math.max(0, moreBtnWidth) - gapPx);
+    let used = 0;
+    let visibleCount = 0;
+
+    for (let i = 0; i < itemWidths.length; i++) {
+        const w = Math.max(0, itemWidths[i] ?? 0);
+        const needed = visibleCount > 0 ? w + gapPx : w;
+        if (used + needed <= available) {
+            used += needed;
+            visibleCount += 1;
+        } else {
+            break;
+        }
+    }
+
+    return visibleCount;
+}
+
 class UINavbar extends HTMLElement {
     private mobileMenuOpen = false;
     private _userData: any = null;
     private _rendered = false;
     private _notifFilter: 'unread' | 'all' = 'unread';
     private _loadingNotifs = false;
+    private _roleLinks: { label: string; href: string; icon: string }[] = [];
+    private _navResizeObserver: ResizeObserver | null = null;
+    private _resizeRafId: number | null = null;
+    private _boundWindowResize: (() => void) | null = null;
 
     set userData(value: any) {
         this._userData = value;
@@ -35,39 +79,51 @@ class UINavbar extends HTMLElement {
     }
 
     connectedCallback(): void {
-        const title = this.getAttribute('title') || 'MIFL';
+        const rawTitle = this.getAttribute('title') || 'MIFL';
+        const safeTitle = escapeUiHtml(rawTitle);
         this.innerHTML = `
-            <nav class="bg-white shadow-md sticky top-0 z-[1000]">
-                <div class="max-w-[1600px] mx-auto px-4 sm:px-6 py-3 flex justify-between items-center">
-                    <div class="flex items-center space-x-4 xl:space-x-8">
-                        <h1 id="navTitle" class="text-xl xl:text-2xl font-bold text-blue-600 cursor-pointer whitespace-nowrap">${title}</h1>
-                        <!-- Desktop Links -->
-                        <div id="navLinks" class="hidden xl:flex space-x-1">
+            <nav class="bg-white shadow-md sticky top-0 z-[1000] w-full">
+                <div class="w-full max-w-[1920px] mx-auto px-3 sm:px-5 lg:px-6 py-2.5 flex items-center justify-between gap-2 lg:gap-4">
+                    <h1 id="navTitle" title="${safeTitle}" class="text-lg sm:text-xl xl:text-2xl font-bold text-blue-600 cursor-pointer whitespace-nowrap truncate max-w-[165px] sm:max-w-[220px] lg:max-w-[175px] xl:max-w-[210px] 2xl:max-w-[250px] shrink-0">${safeTitle}</h1>
+
+                    <!-- Adaptive Laptop & Desktop Navigation (Priority+ Overflow) -->
+                    <div id="navLinksWrapper" class="hidden lg:flex flex-1 min-w-0 items-center gap-1">
+                        <div id="navLinks" class="flex items-center gap-1 min-w-0 flex-nowrap overflow-hidden">
                             <!-- Links injected here -->
+                        </div>
+                        <div id="navMoreWrapper" class="relative shrink-0 hidden">
+                            <button type="button" id="navMoreBtn" aria-haspopup="true" aria-expanded="false" class="flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl text-xs xl:text-sm font-bold text-gray-600 hover:text-blue-600 hover:bg-gray-50 transition whitespace-nowrap">
+                                <span id="navMoreLabel">More</span>
+                                <span id="navMoreCount" class="px-1.5 py-0.5 rounded-full bg-gray-100 text-gray-600 text-[10px] font-black leading-none">0</span>
+                                <i class="fa-solid fa-chevron-down text-[10px] opacity-70"></i>
+                            </button>
+                            <div id="navMoreMenu" class="hidden absolute right-0 mt-2 w-56 bg-white rounded-xl shadow-xl border border-gray-100 py-1.5 z-[1002] max-h-[70vh] overflow-y-auto">
+                                <!-- Overflow links injected here -->
+                            </div>
                         </div>
                     </div>
 
-                    <div class="flex items-center space-x-2 sm:space-x-4">
+                    <div class="flex items-center gap-1.5 sm:gap-2.5 xl:gap-3 shrink-0">
                         <!-- Connection Status -->
-                        <div id="connectionStatus" class="w-2.5 h-2.5 rounded-full bg-gray-300 transition-colors duration-500" title="Checking connection..."></div>
+                        <div id="connectionStatus" class="w-2.5 h-2.5 rounded-full bg-gray-300 transition-colors duration-500 shrink-0" title="Checking connection..."></div>
 
                         <!-- Notification Bell -->
-                        <div class="relative">
-                            <button id="notificationBellBtn" class="text-gray-400 hover:text-blue-600 transition p-2 hover:bg-blue-50 rounded-xl relative">
+                        <div class="relative shrink-0">
+                            <button type="button" id="notificationBellBtn" aria-label="Notifications" class="text-gray-400 hover:text-blue-600 transition p-2 hover:bg-blue-50 rounded-xl relative">
                                 <i class="fa-solid fa-bell text-lg"></i>
                                 <span id="notificationBadge" class="absolute top-1.5 right-1.5 bg-red-500 text-white text-[10px] font-bold px-1.5 py-0.5 rounded-full min-w-[18px] text-center hidden">0</span>
                             </button>
                             <!-- Dropdown -->
-                            <div id="notificationDropdown" class="absolute right-0 mt-2 w-80 bg-white rounded-xl shadow-xl border border-gray-100 hidden z-[1001] max-h-96 flex-col">
+                            <div id="notificationDropdown" class="absolute right-0 mt-2 w-80 max-w-[calc(100vw-1.5rem)] bg-white rounded-xl shadow-xl border border-gray-100 hidden z-[1001] max-h-96 flex-col">
                                 <div class="p-3 border-b border-gray-100 flex justify-between items-center bg-gray-50 rounded-t-xl">
                                     <div class="flex items-center gap-2">
                                         <h3 class="font-bold text-gray-700 text-sm">Notifications</h3>
                                         <div class="flex bg-gray-200/70 rounded-lg p-0.5 text-[10px] font-bold">
-                                            <button id="notifTabUnread" class="px-2 py-0.5 rounded-md bg-white text-blue-600 shadow-sm transition">Unread</button>
-                                            <button id="notifTabAll" class="px-2 py-0.5 rounded-md text-gray-500 hover:text-gray-800 transition">All</button>
+                                            <button type="button" id="notifTabUnread" class="px-2 py-0.5 rounded-md bg-white text-blue-600 shadow-sm transition">Unread</button>
+                                            <button type="button" id="notifTabAll" class="px-2 py-0.5 rounded-md text-gray-500 hover:text-gray-800 transition">All</button>
                                         </div>
                                     </div>
-                                    <button id="markAllReadBtn" class="text-xs text-blue-600 hover:underline font-semibold">Mark all read</button>
+                                    <button type="button" id="markAllReadBtn" class="text-xs text-blue-600 hover:underline font-semibold">Mark all read</button>
                                 </div>
                                 <div id="notificationList" class="overflow-y-auto flex-1 p-2 space-y-1">
                                     <div class="text-center text-sm text-gray-500 py-4 italic">Loading...</div>
@@ -76,47 +132,47 @@ class UINavbar extends HTMLElement {
                         </div>
 
                         <!-- User Profile Area -->
-                        <div id="profileTrigger" class="flex items-center gap-3 px-3 py-1.5 rounded-2xl hover:bg-gray-50 cursor-pointer transition active:scale-95 group">
-                            <div class="hidden md:flex flex-col text-right">
+                        <div id="profileTrigger" class="flex items-center gap-2.5 px-2 2xl:px-3 py-1.5 rounded-2xl hover:bg-gray-50 cursor-pointer transition active:scale-95 group shrink-0">
+                            <div class="hidden 2xl:flex flex-col text-right">
                                 <span id="userName" class="text-gray-900 font-bold text-sm leading-none truncate max-w-[120px]">Loading...</span>
                                 <span id="userRoleBadge" class="text-[10px] text-blue-500 font-black uppercase tracking-tighter mt-1">...</span>
                             </div>
-                            <div class="w-10 h-10 rounded-xl bg-blue-100 border-2 border-white shadow-sm overflow-hidden flex items-center justify-center shrink-0">
+                            <div class="w-9 h-9 xl:w-10 xl:h-10 rounded-xl bg-blue-100 border-2 border-white shadow-sm overflow-hidden flex items-center justify-center shrink-0">
                                 <img id="navAvatar" src="" alt="User" class="w-full h-full object-cover hidden">
                                 <i id="navAvatarPlaceholder" class="fa-solid fa-user text-blue-400"></i>
                             </div>
                         </div>
                         
-                        <button id="logoutBtn" class="hidden sm:flex text-gray-400 hover:text-red-500 transition p-2 hover:bg-red-50 rounded-xl">
+                        <button type="button" id="logoutBtn" aria-label="Sign Out" class="hidden sm:flex text-gray-400 hover:text-red-500 transition p-2 hover:bg-red-50 rounded-xl shrink-0">
                             <i class="fa-solid fa-power-off text-lg"></i>
                         </button>
 
-                        <!-- Mobile Menu Toggle -->
-                        <button id="mobileMenuToggle" class="xl:hidden text-gray-600 hover:text-blue-600 transition p-2 hover:bg-blue-50 rounded-xl active:scale-95">
+                        <!-- Mobile & Tablet Menu Toggle -->
+                        <button type="button" id="mobileMenuToggle" aria-label="Open Navigation Menu" class="lg:hidden text-gray-600 hover:text-blue-600 transition p-2 hover:bg-blue-50 rounded-xl active:scale-95 shrink-0">
                             <i class="fa-solid fa-bars-staggered text-2xl"></i>
                         </button>
                     </div>
                 </div>
             </nav>
 
-            <!-- Mobile Slide-over Menu -->
+            <!-- Mobile & Tablet Slide-over Menu -->
             <div id="mobileMenuOverlay" class="fixed inset-0 bg-black/50 z-[2000] hidden transition-opacity duration-300 opacity-0"></div>
-            <div id="mobileSidebar" class="fixed inset-y-0 left-0 w-80 bg-white z-[2001] transform -translate-x-full transition-transform duration-300 ease-out shadow-2xl flex flex-col">
+            <div id="mobileSidebar" class="fixed inset-y-0 left-0 w-80 max-w-[85vw] bg-white z-[2001] transform -translate-x-full transition-transform duration-300 ease-out shadow-2xl flex flex-col">
                 <div class="p-6 border-b border-gray-100 flex justify-between items-center">
-                    <div>
-                        <h2 class="text-xl font-bold text-blue-600">${title}</h2>
+                    <div class="min-w-0">
+                        <h2 class="text-xl font-bold text-blue-600 truncate">${safeTitle}</h2>
                         <p class="text-[10px] text-gray-400 font-bold uppercase tracking-widest mt-0.5">Navigation Menu</p>
                     </div>
-                    <button id="closeMobileMenu" class="text-gray-400 hover:text-gray-600 p-2 text-2xl">&times;</button>
+                    <button type="button" id="closeMobileMenu" aria-label="Close Navigation Menu" class="text-gray-400 hover:text-gray-600 p-2 text-2xl shrink-0">&times;</button>
                 </div>
                 
                 <!-- Mobile User Info -->
-                <div class="p-6 bg-gray-50 flex items-center gap-4 sm:hidden">
-                    <div class="w-12 h-12 rounded-2xl bg-blue-600 text-white flex items-center justify-center font-bold text-xl shadow-lg shadow-blue-200">
+                <div class="p-6 bg-gray-50 flex items-center gap-4">
+                    <div class="w-12 h-12 rounded-2xl bg-blue-600 text-white flex items-center justify-center font-bold text-xl shadow-lg shadow-blue-200 shrink-0">
                         <i class="fa-solid fa-user"></i>
                     </div>
-                    <div>
-                        <p id="mobileUserName" class="font-bold text-gray-900 leading-none">Loading...</p>
+                    <div class="min-w-0">
+                        <p id="mobileUserName" class="font-bold text-gray-900 leading-none truncate">Loading...</p>
                         <p id="mobileUserRole" class="text-[10px] text-blue-500 font-black uppercase tracking-widest mt-1">...</p>
                     </div>
                 </div>
@@ -126,7 +182,7 @@ class UINavbar extends HTMLElement {
                 </div>
 
                 <div class="p-4 border-t border-gray-100 space-y-3">
-                    <button id="mobileLogoutBtn" class="w-full flex items-center justify-center gap-3 py-3 rounded-2xl bg-red-50 text-red-600 font-bold hover:bg-red-100 transition active:scale-95">
+                    <button type="button" id="mobileLogoutBtn" class="w-full flex items-center justify-center gap-3 py-3 rounded-2xl bg-red-50 text-red-600 font-bold hover:bg-red-100 transition active:scale-95">
                         <i class="fa-solid fa-power-off"></i> Sign Out
                     </button>
                     <p class="text-[10px] text-gray-300 text-center font-medium">MIFL Education System v1.0</p>
@@ -136,10 +192,128 @@ class UINavbar extends HTMLElement {
         
         this._rendered = true;
         this.setupEventListeners();
+        this.setupResponsiveObserver();
         if (this._userData) {
             this.renderLinks(this._userData);
             this.loadNotifications();
         }
+    }
+
+    disconnectedCallback(): void {
+        if (this._navResizeObserver) {
+            this._navResizeObserver.disconnect();
+            this._navResizeObserver = null;
+        }
+        if (this._boundWindowResize && typeof window !== 'undefined') {
+            window.removeEventListener('resize', this._boundWindowResize);
+            this._boundWindowResize = null;
+        }
+        if (this._resizeRafId !== null && typeof cancelAnimationFrame !== 'undefined') {
+            cancelAnimationFrame(this._resizeRafId);
+            this._resizeRafId = null;
+        }
+    }
+
+    private setupResponsiveObserver(): void {
+        const scheduleReflow = () => {
+            if (this._resizeRafId !== null && typeof cancelAnimationFrame !== 'undefined') {
+                cancelAnimationFrame(this._resizeRafId);
+            }
+            if (typeof requestAnimationFrame !== 'undefined') {
+                this._resizeRafId = requestAnimationFrame(() => {
+                    this._resizeRafId = null;
+                    this.reflowResponsiveNavLinks();
+                });
+            } else {
+                this.reflowResponsiveNavLinks();
+            }
+        };
+
+        const wrapper = this.querySelector('#navLinksWrapper');
+        if (wrapper && typeof ResizeObserver !== 'undefined') {
+            this._navResizeObserver = new ResizeObserver(() => scheduleReflow());
+            this._navResizeObserver.observe(wrapper);
+        }
+
+        if (typeof window !== 'undefined') {
+            this._boundWindowResize = () => scheduleReflow();
+            window.addEventListener('resize', this._boundWindowResize);
+        }
+    }
+
+    private reflowResponsiveNavLinks(): void {
+        const wrapper = this.querySelector('#navLinksWrapper') as HTMLElement | null;
+        const navLinks = this.querySelector('#navLinks') as HTMLElement | null;
+        const moreWrapper = this.querySelector('#navMoreWrapper') as HTMLElement | null;
+        const moreBtn = this.querySelector('#navMoreBtn') as HTMLElement | null;
+        const moreCount = this.querySelector('#navMoreCount') as HTMLElement | null;
+        const moreMenu = this.querySelector('#navMoreMenu') as HTMLElement | null;
+
+        if (!wrapper || !navLinks || !moreWrapper || !moreBtn || !moreMenu) return;
+        const linkEls = Array.from(navLinks.querySelectorAll('a[data-nav-link]')) as HTMLElement[];
+        if (linkEls.length === 0) {
+            moreWrapper.classList.add('hidden');
+            moreMenu.classList.add('hidden');
+            moreBtn.setAttribute('aria-expanded', 'false');
+            return;
+        }
+
+        const containerWidth = wrapper.getBoundingClientRect().width;
+        // Skip measurement while wrapper is display:none (< lg breakpoint)
+        if (containerWidth <= 0) return;
+
+        // Temporarily unhide all inline links to measure natural widths at current font size
+        linkEls.forEach((el) => el.classList.remove('hidden'));
+        const itemWidths = linkEls.map((el) => Math.ceil(el.getBoundingClientRect().width));
+
+        const wasMoreHidden = moreWrapper.classList.contains('hidden');
+        if (wasMoreHidden) moreWrapper.classList.remove('hidden');
+        const measuredMoreWidth = Math.ceil(moreWrapper.getBoundingClientRect().width) || 92;
+        if (wasMoreHidden) moreWrapper.classList.add('hidden');
+
+        const visibleCount = computeVisibleNavLinkCount(containerWidth, itemWidths, measuredMoreWidth, 4);
+        const overflowIndices: number[] = [];
+
+        linkEls.forEach((el, idx) => {
+            if (idx < visibleCount) {
+                el.classList.remove('hidden');
+            } else {
+                el.classList.add('hidden');
+                overflowIndices.push(idx);
+            }
+        });
+
+        if (overflowIndices.length === 0) {
+            moreWrapper.classList.add('hidden');
+            moreMenu.classList.add('hidden');
+            moreBtn.setAttribute('aria-expanded', 'false');
+            return;
+        }
+
+        const currentPath = window.location.pathname;
+        let hasActiveInOverflow = false;
+        moreMenu.innerHTML = overflowIndices
+            .map((idx) => {
+                const link = this._roleLinks[idx];
+                if (!link) return '';
+                const active = currentPath.includes(link.href);
+                if (active) hasActiveInOverflow = true;
+                return `
+                    <a href="${escapeUiHtml(link.href)}" class="flex items-center gap-3 px-4 py-2.5 text-sm font-bold transition-colors ${active ? 'bg-blue-50 text-blue-600' : 'text-gray-600 hover:bg-gray-50 hover:text-blue-600'}">
+                        <i class="fa-solid ${escapeUiHtml(link.icon)} w-4 text-center text-xs opacity-75"></i>
+                        <span class="truncate">${escapeUiHtml(link.label)}</span>
+                    </a>
+                `;
+            })
+            .join('');
+
+        if (moreCount) moreCount.textContent = String(overflowIndices.length);
+        moreBtn.className = `flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl text-xs xl:text-sm font-bold transition whitespace-nowrap ${
+            hasActiveInOverflow
+                ? 'bg-blue-50 text-blue-600'
+                : 'text-gray-600 hover:text-blue-600 hover:bg-gray-50'
+        }`;
+        moreWrapper.classList.remove('hidden');
     }
 
     private setupEventListeners(): void {
@@ -155,6 +329,20 @@ class UINavbar extends HTMLElement {
         const markAllReadBtn = this.querySelector('#markAllReadBtn');
         const tabUnread = this.querySelector('#notifTabUnread');
         const tabAll = this.querySelector('#notifTabAll');
+        const navMoreBtn = this.querySelector('#navMoreBtn');
+        const navMoreMenu = this.querySelector('#navMoreMenu');
+
+        navMoreBtn?.addEventListener('click', (e) => {
+            e.stopPropagation();
+            if (!navMoreMenu) return;
+            const opening = navMoreMenu.classList.contains('hidden');
+            navMoreMenu.classList.toggle('hidden', !opening);
+            navMoreBtn.setAttribute('aria-expanded', opening ? 'true' : 'false');
+            if (opening && notificationDropdown && !notificationDropdown.classList.contains('hidden')) {
+                notificationDropdown.classList.add('hidden');
+                notificationDropdown.classList.remove('flex');
+            }
+        });
 
         const setFilterTab = (filter: 'unread' | 'all') => {
             this._notifFilter = filter;
@@ -189,11 +377,22 @@ class UINavbar extends HTMLElement {
             }
         });
 
-        // Close dropdown when clicking outside
+        // Close dropdowns when clicking outside
         document.addEventListener('click', (e) => {
             if (!notificationDropdown?.classList.contains('hidden') && !this.contains(e.target as Node)) {
                 notificationDropdown?.classList.add('hidden');
                 notificationDropdown?.classList.remove('flex');
+            }
+            if (navMoreMenu && !navMoreMenu.classList.contains('hidden') && !navMoreMenu.parentElement?.contains(e.target as Node)) {
+                navMoreMenu.classList.add('hidden');
+                navMoreBtn?.setAttribute('aria-expanded', 'false');
+            }
+        });
+
+        document.addEventListener('keydown', (e) => {
+            if (e.key === 'Escape' && navMoreMenu && !navMoreMenu.classList.contains('hidden')) {
+                navMoreMenu.classList.add('hidden');
+                navMoreBtn?.setAttribute('aria-expanded', 'false');
             }
         });
 
@@ -653,9 +852,11 @@ class UINavbar extends HTMLElement {
         
         if (userRoleBadge) userRoleBadge.textContent = role;
         if (mobileUserRole) mobileUserRole.textContent = role;
+        const profileTrigger = this.querySelector('#profileTrigger') as HTMLElement | null;
         if (typeof user === 'object' && user.name) {
             if (userName) userName.textContent = user.name;
             if (mobileUserName) mobileUserName.textContent = user.name;
+            if (profileTrigger) profileTrigger.title = `${user.name} (${role})`;
         }
 
         // Update Avatar in Navbar
@@ -726,19 +927,26 @@ class UINavbar extends HTMLElement {
         };
 
         const roleLinks = links[role] || [];
+        this._roleLinks = roleLinks;
         const currentPath = window.location.pathname;
 
         if (navLinks) {
             navLinks.innerHTML = roleLinks.map(link => {
                 const active = currentPath.includes(link.href);
                 return `
-                    <a href="${link.href}" class="flex items-center gap-1 xl:gap-1.5 px-1.5 py-1.5 2xl:px-3 2xl:py-2 rounded-xl text-[10px] 2xl:text-sm font-bold transition-all duration-200 
+                    <a data-nav-link href="${escapeUiHtml(link.href)}" class="shrink-0 flex items-center gap-1.5 px-2.5 py-1.5 xl:px-3 xl:py-2 rounded-xl text-xs xl:text-sm font-bold transition-all duration-200 
                         ${active ? 'bg-blue-50 text-blue-600' : 'text-gray-500 hover:text-blue-600 hover:bg-gray-50'}">
-                        <i class="fa-solid ${link.icon} text-[10px] 2xl:text-xs opacity-70"></i>
-                        <span class="whitespace-nowrap">${link.label}</span>
+                        <i class="fa-solid ${escapeUiHtml(link.icon)} text-[11px] xl:text-xs opacity-75"></i>
+                        <span class="whitespace-nowrap">${escapeUiHtml(link.label)}</span>
                     </a>
                 `;
             }).join('');
+
+            // Reflow immediately and once layout settles to match exact laptop/desktop width
+            this.reflowResponsiveNavLinks();
+            if (typeof requestAnimationFrame !== 'undefined') {
+                requestAnimationFrame(() => this.reflowResponsiveNavLinks());
+            }
         }
 
         if (mobileNavLinks) {
@@ -817,25 +1025,25 @@ if (!customElements.get('ui-navbar')) customElements.define('ui-navbar', UINavba
  */
 class UIPublicNavbar extends HTMLElement {
     connectedCallback(): void {
-        const title = this.getAttribute('title') || 'MIFL';
+        const safeTitle = escapeUiHtml(this.getAttribute('title') || 'MIFL');
         this.innerHTML = `
-            <nav class="bg-white shadow-sm border-b border-gray-100 sticky top-0 z-[1000]">
-                <div class="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8">
-                    <div class="flex justify-between h-16 items-center">
-                        <div class="flex items-center gap-8">
-                            <a href="/" class="text-2xl font-bold text-blue-600 flex items-center gap-2">
+            <nav class="bg-white shadow-sm border-b border-gray-100 sticky top-0 z-[1000] w-full">
+                <div class="w-full max-w-[1920px] mx-auto px-4 sm:px-6 lg:px-8 xl:px-10">
+                    <div class="flex justify-between h-16 items-center gap-4">
+                        <div class="flex items-center gap-4 lg:gap-8 min-w-0">
+                            <a href="/" class="text-xl sm:text-2xl font-bold text-blue-600 flex items-center gap-2 shrink-0">
                                 <i class="fa-solid fa-graduation-cap"></i>
-                                <span>${title}</span>
+                                <span class="truncate">${safeTitle}</span>
                             </a>
                             <div class="hidden md:flex items-center space-x-4">
-                                <a href="/unprotected/information_center/information-center.html" class="text-gray-600 hover:text-blue-600 font-medium transition flex items-center gap-2">
+                                <a href="/unprotected/information_center/information-center.html" class="text-gray-600 hover:text-blue-600 font-medium text-sm lg:text-base transition flex items-center gap-2 whitespace-nowrap">
                                     <i class="fa-solid fa-circle-info"></i> Information Center
                                 </a>
                             </div>
                         </div>
-                        <div class="flex items-center gap-4">
-                            <a href="/api/auth/login" class="text-gray-600 hover:text-blue-600 font-bold text-sm transition">Sign In</a>
-                            <a href="/api/auth/signup" class="bg-blue-600 text-white px-5 py-2 rounded-xl font-bold text-sm hover:bg-blue-700 transition shadow-lg shadow-blue-100">Get Started</a>
+                        <div class="flex items-center gap-2 sm:gap-4 shrink-0">
+                            <a href="/api/auth/login" class="text-gray-600 hover:text-blue-600 font-bold text-xs sm:text-sm transition whitespace-nowrap px-2 py-1">Sign In</a>
+                            <a href="/api/auth/signup" class="bg-blue-600 text-white px-3.5 sm:px-5 py-2 rounded-xl font-bold text-xs sm:text-sm hover:bg-blue-700 transition shadow-lg shadow-blue-100 whitespace-nowrap">Get Started</a>
                         </div>
                     </div>
                 </div>

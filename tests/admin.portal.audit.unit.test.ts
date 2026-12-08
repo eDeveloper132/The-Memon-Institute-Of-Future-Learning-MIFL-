@@ -1544,5 +1544,47 @@ describe('Admin Portal Audit Remediations (Isolated Mocked Unit Tests)', () => {
                 (globalThis as any).customElements = prevGlobals.customElements;
             }
         });
+
+        it('computes exact Priority+ visible navbar link counts across laptop and desktop widths', async () => {
+            const prevGlobals = {
+                window: (globalThis as any).window,
+                document: (globalThis as any).document,
+                HTMLElement: (globalThis as any).HTMLElement,
+                customElements: (globalThis as any).customElements,
+            };
+
+            (globalThis as any).HTMLElement = class {};
+            (globalThis as any).customElements = { get: () => true, define: jest.fn() };
+            (globalThis as any).window = {};
+            (globalThis as any).document = {
+                getElementById: () => null,
+                createElement: () => ({}),
+                body: {},
+            };
+
+            try {
+                const { computeVisibleNavLinkCount } = await import('../public/components/ui-components.js');
+                const adminLinkWidths = [110, 90, 100, 95, 100, 120, 95, 95, 110, 140, 155, 75, 105]; // 13 admin links
+
+                // Wide desktop (1500px nav container): all 13 links fit inline (no More dropdown needed)
+                expect(computeVisibleNavLinkCount(1500, adminLinkWidths, 92, 4)).toBe(13);
+
+                // Standard laptop (820px nav container): reserves More button (92 + 4 = 96px -> 724px available)
+                // 110 + 4+90 + 4+100 + 4+95 + 4+100 + 4+120 + 4+95 = 734 (>724) -> first 6 links fit (635px <= 724px)
+                expect(computeVisibleNavLinkCount(820, adminLinkWidths, 92, 4)).toBe(6);
+
+                // Compact laptop (600px nav container): 504px available -> 110+94+104+99 = 407px -> 4 links fit
+                expect(computeVisibleNavLinkCount(600, adminLinkWidths, 92, 4)).toBe(4);
+
+                // Edge cases: empty links or non-positive width -> 0
+                expect(computeVisibleNavLinkCount(0, adminLinkWidths, 92, 4)).toBe(0);
+                expect(computeVisibleNavLinkCount(1200, [], 92, 4)).toBe(0);
+            } finally {
+                (globalThis as any).window = prevGlobals.window;
+                (globalThis as any).document = prevGlobals.document;
+                (globalThis as any).HTMLElement = prevGlobals.HTMLElement;
+                (globalThis as any).customElements = prevGlobals.customElements;
+            }
+        });
     });
 });
