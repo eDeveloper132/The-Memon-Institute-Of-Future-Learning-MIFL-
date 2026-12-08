@@ -499,6 +499,7 @@
                                 <span class="text-[10px] font-black uppercase text-gray-400 tracking-widest">${type === 'Class' ? `Grade ${escapeHtml(item.gradeLevel)}` : escapeHtml(item.code)}</span>
                                 <span class="w-1 h-1 bg-gray-300 rounded-full"></span>
                                 <span class="text-[10px] font-black uppercase text-green-600 tracking-widest">PKR ${Number(item.enrollmentFee || 0).toLocaleString()} Fee</span>
+                                ${type === 'Course' && item.scheduleDays ? `<span class="px-2 py-0.5 rounded-full bg-indigo-50 text-indigo-700 border border-indigo-200 text-[9px] font-black uppercase tracking-wider" title="${escapeHtml(item.scheduleDaysLabel || item.scheduleDays)}">${escapeHtml(item.scheduleDays)}</span>` : ''}
                                 ${teacherLabel ? `<span class="w-1 h-1 bg-gray-300 rounded-full"></span><span class="text-[10px] font-bold text-gray-500">${escapeHtml(teacherLabel)}</span>` : ''}
                             </div>
                         </div>

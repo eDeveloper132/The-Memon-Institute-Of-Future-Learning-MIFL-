@@ -132,20 +132,27 @@
             const startLbl = formatScheduleDate(lockInfo.startDate);
             const endLbl = formatScheduleDate(lockInfo.endDate);
             const range = startLbl && endLbl ? `${startLbl} to ${endLbl}` : (startLbl || endLbl);
+            const tagDaysBadge = lockInfo.scheduleDays
+                ? `<span class="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-indigo-100 text-indigo-800 border border-indigo-200 text-[10px] font-black uppercase tracking-wider"><i class="fa-solid fa-calendar-week text-[9px]"></i>${escapeHtml(lockInfo.scheduleDaysLabel || lockInfo.scheduleDays)}</span>`
+                : '';
 
             if (!lockInfo.allowed) {
                 currentAttendanceLocked = true;
                 currentLockMessage = lockInfo.message || 'Attendance marking is disabled for this course.';
                 const isEnded = lockInfo.status === 'ended' || lockInfo.code === 'COURSE_ENDED';
+                const isOffDay = lockInfo.code === 'NON_SCHEDULED_DAY';
                 courseScheduleAlert.className = `mb-6 p-4 rounded-xl border text-sm flex items-start gap-3 shadow-sm ${
                     isEnded
                         ? 'bg-red-50 border-red-200 text-red-900'
                         : 'bg-amber-50 border-amber-200 text-amber-900'
                 }`;
                 courseScheduleAlert.innerHTML = `
-                    <i class="fa-solid ${isEnded ? 'fa-ban text-red-600' : 'fa-clock text-amber-600'} text-lg mt-0.5 shrink-0"></i>
+                    <i class="fa-solid ${isEnded ? 'fa-ban text-red-600' : isOffDay ? 'fa-calendar-xmark text-amber-600' : 'fa-clock text-amber-600'} text-lg mt-0.5 shrink-0"></i>
                     <div>
-                        <p class="font-black uppercase tracking-wider text-xs">${isEnded ? 'Attendance Locked — Course Ended' : 'Attendance Locked — Course Not Started / Out of Schedule'}</p>
+                        <div class="flex flex-wrap items-center gap-2">
+                            <p class="font-black uppercase tracking-wider text-xs">${isEnded ? 'Attendance Locked — Course Ended' : isOffDay ? 'Attendance Locked — Non-Scheduled Day' : 'Attendance Locked — Course Not Started / Out of Schedule'}</p>
+                            ${tagDaysBadge}
+                        </div>
                         <p class="mt-1 font-medium">${escapeHtml(currentLockMessage)}</p>
                         ${range ? `<p class="mt-1 text-xs opacity-80"><i class="fa-regular fa-calendar mr-1"></i>Course Schedule: ${escapeHtml(range)}</p>` : ''}
                     </div>
@@ -154,9 +161,9 @@
             } else {
                 currentAttendanceLocked = false;
                 currentLockMessage = '';
-                if (range) {
-                    courseScheduleAlert.className = 'mb-6 px-4 py-3 rounded-xl border bg-emerald-50 border-emerald-200 text-emerald-900 text-xs font-bold flex items-center gap-2';
-                    courseScheduleAlert.innerHTML = `<i class="fa-regular fa-calendar-check text-emerald-600"></i><span>Active Course Schedule: ${escapeHtml(range)}</span>`;
+                if (range || tagDaysBadge) {
+                    courseScheduleAlert.className = 'mb-6 px-4 py-3 rounded-xl border bg-emerald-50 border-emerald-200 text-emerald-900 text-xs font-bold flex flex-wrap items-center gap-2';
+                    courseScheduleAlert.innerHTML = `<i class="fa-regular fa-calendar-check text-emerald-600"></i>${range ? `<span>Active Course Schedule: ${escapeHtml(range)}</span>` : '<span>Course Attendance Schedule</span>'}${tagDaysBadge}`;
                     courseScheduleAlert.classList.remove('hidden');
                 } else {
                     courseScheduleAlert.classList.add('hidden');
@@ -164,28 +171,57 @@
             }
         }
 
+        const SCHEDULE_DAY_LABELS = {
+            MWF: 'MWF (Mon, Wed, Fri)',
+            TTS: 'TTS (Tue, Thu, Sat)',
+            Daily: 'Daily (Every Day)',
+        };
+        const SCHEDULE_DAY_SETS = {
+            MWF: new Set([1, 3, 5]),
+            TTS: new Set([2, 4, 6]),
+            Daily: new Set([0, 1, 2, 3, 4, 5, 6]),
+        };
+        const DAY_NAMES = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'];
+
         function evaluateCourseLockClient(course, dateStr) {
             if (!course) return null;
             const startKey = course.startDate ? new Date(course.startDate).toISOString().slice(0, 10) : null;
             const endKey = course.endDate ? new Date(course.endDate).toISOString().slice(0, 10) : null;
+            const scheduleDays = course.scheduleDays || null;
+            const scheduleDaysLabel = scheduleDays ? (SCHEDULE_DAY_LABELS[scheduleDays] || scheduleDays) : null;
             const todayKey = new Date().toISOString().slice(0, 10);
-            if (!startKey && !endKey) return { allowed: true, status: 'unscheduled', startDate: null, endDate: null, message: null };
+            if (!startKey && !endKey && !scheduleDays) return { allowed: true, status: 'unscheduled', startDate: null, endDate: null, scheduleDays: null, scheduleDaysLabel: null, message: null };
             const startLbl = formatScheduleDate(startKey);
             const endLbl = formatScheduleDate(endKey);
             const range = startLbl && endLbl ? `${startLbl} to ${endLbl}` : (startLbl || endLbl);
             if (startKey && todayKey < startKey) {
-                return { allowed: false, code: 'COURSE_NOT_STARTED', status: 'not_started', startDate: startKey, endDate: endKey, message: `Course has not started yet. Estimated schedule: ${range}.` };
+                return { allowed: false, code: 'COURSE_NOT_STARTED', status: 'not_started', startDate: startKey, endDate: endKey, scheduleDays, scheduleDaysLabel, message: `Course has not started yet. Estimated schedule: ${range}.` };
             }
             if (endKey && todayKey > endKey) {
-                return { allowed: false, code: 'COURSE_ENDED', status: 'ended', startDate: startKey, endDate: endKey, message: `Course ended on ${endLbl}. Attendance can no longer be marked.` };
+                return { allowed: false, code: 'COURSE_ENDED', status: 'ended', startDate: startKey, endDate: endKey, scheduleDays, scheduleDaysLabel, message: `Course ended on ${endLbl}. Attendance can no longer be marked.` };
             }
             if (dateStr && startKey && dateStr < startKey) {
-                return { allowed: false, code: 'DATE_OUT_OF_RANGE', status: 'active', startDate: startKey, endDate: endKey, message: `Attendance date cannot be earlier than the course start date (${startLbl}).` };
+                return { allowed: false, code: 'DATE_OUT_OF_RANGE', status: 'active', startDate: startKey, endDate: endKey, scheduleDays, scheduleDaysLabel, message: `Attendance date cannot be earlier than the course start date (${startLbl}).` };
             }
             if (dateStr && endKey && dateStr > endKey) {
-                return { allowed: false, code: 'DATE_OUT_OF_RANGE', status: 'active', startDate: startKey, endDate: endKey, message: `Attendance date cannot be later than the course end date (${endLbl}).` };
+                return { allowed: false, code: 'DATE_OUT_OF_RANGE', status: 'active', startDate: startKey, endDate: endKey, scheduleDays, scheduleDaysLabel, message: `Attendance date cannot be later than the course end date (${endLbl}).` };
             }
-            return { allowed: true, status: 'active', startDate: startKey, endDate: endKey, message: null };
+            if (dateStr && scheduleDays && SCHEDULE_DAY_SETS[scheduleDays]) {
+                const dow = new Date(`${dateStr}T00:00:00.000Z`).getUTCDay();
+                if (!SCHEDULE_DAY_SETS[scheduleDays].has(dow)) {
+                    return {
+                        allowed: false,
+                        code: 'NON_SCHEDULED_DAY',
+                        status: startKey || endKey ? 'active' : 'unscheduled',
+                        startDate: startKey,
+                        endDate: endKey,
+                        scheduleDays,
+                        scheduleDaysLabel,
+                        message: `This course is scheduled on ${scheduleDaysLabel}. Attendance cannot be marked on ${DAY_NAMES[dow]}.`,
+                    };
+                }
+            }
+            return { allowed: true, status: startKey || endKey ? 'active' : 'unscheduled', startDate: startKey, endDate: endKey, scheduleDays, scheduleDaysLabel, message: null };
         }
 
         function escapeHtml(val) {
@@ -261,7 +297,7 @@
                 allCourses = data.courses || [];
 
                 courseSelect.innerHTML = '<option value="">Select Course</option>' + 
-                    allCourses.map(c => `<option value="${escapeHtml(c._id)}">${escapeHtml(c.title)}</option>`).join('');
+                    allCourses.map(c => `<option value="${escapeHtml(c._id)}">${escapeHtml(c.title)}${c.scheduleDays ? ` [${escapeHtml(c.scheduleDays)}]` : ''}</option>`).join('');
             } catch (err) {
                 console.error('Failed to fetch courses:', err);
                 showToast('Error loading courses', 'error');
@@ -381,7 +417,13 @@
                 const studentStat = (percentages || []).find(p => String(p.sid) === String(student._id));
                 const hasRecords = studentStat && studentStat.hasRecords !== false && studentStat.percentage !== null && studentStat.percentage !== undefined;
                 const overallPct = hasRecords ? `${Number(studentStat.percentage).toFixed(0)}%` : 'No Records';
+                const standingLabel = studentStat?.standing && studentStat.standing !== 'No Records' ? studentStat.standing : '';
                 const isAtRisk = hasRecords && Number(studentStat.percentage) < 75;
+                const standingBadgeClass = standingLabel === 'Excellent'
+                    ? 'bg-emerald-100 text-emerald-800'
+                    : standingLabel === 'Good'
+                        ? 'bg-blue-100 text-blue-800'
+                        : 'bg-red-100 text-red-700';
 
                 return `
                     <tr data-student-id="${escapeHtml(student._id)}" class="hover:bg-gray-50 transition ${isAtRisk ? 'bg-red-50/30' : ''}">
@@ -392,7 +434,7 @@
                             </div>
                         </td>
                         <td class="px-6 py-4">
-                            <div class="flex items-center gap-3">
+                            <div class="flex flex-wrap items-center gap-2">
                                 <div>
                                     <div class="font-bold text-gray-900">${escapeHtml(student.name)}</div>
                                     <div class="text-[10px] text-gray-400">${escapeHtml(student.email)}</div>
@@ -400,6 +442,7 @@
                                 <span class="text-[9px] font-black px-2 py-0.5 rounded bg-gray-100 text-gray-500 uppercase tracking-widest">
                                     Overall: ${escapeHtml(overallPct)}
                                 </span>
+                                ${standingLabel ? `<span class="text-[9px] font-black px-2 py-0.5 rounded uppercase tracking-wider ${standingBadgeClass}">${escapeHtml(standingLabel)}</span>` : ''}
                             </div>
                         </td>
                         <td class="px-6 py-4 flex items-center gap-4">

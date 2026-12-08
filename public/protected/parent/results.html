@@ -23,8 +23,15 @@
 </select>
         </div>
 
-        <div id="resultsContent" class="hidden">
-            <div id="resultsTable" class="bg-white rounded-3xl shadow-sm border border-gray-100 overflow-hidden">
+        <div id="resultsContent" class="hidden space-y-8">
+            <section id="parentCourseSummarySection" class="hidden">
+                <h3 class="text-lg font-bold text-gray-800 mb-4 flex items-center gap-2">
+                    <i class="fa-solid fa-award text-blue-600"></i> Weighted Course Final Grades
+                </h3>
+                <div id="parentCourseSummaryGrid" class="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-5"></div>
+            </section>
+
+            <div id="resultsTable" class="bg-white rounded-3xl shadow-sm border border-gray-100 overflow-x-auto">
                 <table class="w-full text-left">
                     <thead class="bg-gray-50 border-b border-gray-200">
                         <tr>
@@ -53,6 +60,39 @@
         const resultsContent = document.getElementById('resultsContent');
         const resultsTableBody = document.getElementById('resultsTableBody');
         const noChildSelected = document.getElementById('noChildSelected');
+        const parentCourseSummarySection = document.getElementById('parentCourseSummarySection');
+        const parentCourseSummaryGrid = document.getElementById('parentCourseSummaryGrid');
+
+        function escapeHtml(val) {
+            return String(val ?? '')
+                .replace(/&/g, '&amp;')
+                .replace(/</g, '&lt;')
+                .replace(/>/g, '&gt;')
+                .replace(/"/g, '&quot;')
+                .replace(/'/g, '&#39;');
+        }
+
+        // Canonical 90/80/70/60 scale aligned with services/grading.service.ts & Student Portal
+        function calculateLetterGrade(score, total = 100) {
+            const safeTotal = total > 0 ? total : 100;
+            const percentage = (score / safeTotal) * 100;
+            if (percentage >= 90) return 'A';
+            if (percentage >= 80) return 'B';
+            if (percentage >= 70) return 'C';
+            if (percentage >= 60) return 'D';
+            return 'F';
+        }
+
+        function getGradeStyle(grade) {
+            switch (grade) {
+                case 'A': return 'bg-green-100 text-green-700';
+                case 'B': return 'bg-blue-100 text-blue-700';
+                case 'C': return 'bg-yellow-100 text-yellow-700';
+                case 'D': return 'bg-orange-100 text-orange-700';
+                case 'F': return 'bg-red-100 text-red-700';
+                default: return 'bg-gray-100 text-gray-700';
+            }
+        }
 
         // Check for childId in URL
         const urlParams = new URLSearchParams(window.location.search);
@@ -61,11 +101,22 @@
         async function fetchChildren() {
             try {
                 const response = await fetch('/api/parent/children');
+                if (!response.ok) return;
                 const { children } = await response.json();
                 
-                childSelector.innerHTML += children.map(c => `
-                    <option value="${c._id}" ${urlChildId === c._id ? 'selected' : ''}>${c.name}</option>
-                `).join('');
+                childSelector.textContent = '';
+                const defaultOpt = document.createElement('option');
+                defaultOpt.value = '';
+                defaultOpt.textContent = 'Select Child';
+                childSelector.appendChild(defaultOpt);
+
+                (children || []).forEach(c => {
+                    const opt = document.createElement('option');
+                    opt.value = String(c._id ?? '');
+                    opt.textContent = String(c.name ?? 'Student');
+                    if (urlChildId === String(c._id)) opt.selected = true;
+                    childSelector.appendChild(opt);
+                });
 
                 if (urlChildId) {
                     loadResults(urlChildId);
@@ -83,16 +134,54 @@
             }
 
             try {
-                const response = await fetch(`/api/parent/results?childId=${childId}`);
+                const response = await fetch(`/api/parent/results?childId=${encodeURIComponent(childId)}`);
                 if (response.ok) {
-                    const { results } = await response.json();
-                    renderResults(results);
+                    const { results, courseSummaries } = await response.json();
+                    renderCourseSummaries(courseSummaries || []);
+                    renderResults(results || []);
                     resultsContent.classList.remove('hidden');
                     noChildSelected.classList.add('hidden');
                 }
             } catch (err) {
                 console.error('Failed to load results');
             }
+        }
+
+        function renderCourseSummaries(summaries) {
+            if (!summaries.length) {
+                parentCourseSummarySection.classList.add('hidden');
+                parentCourseSummaryGrid.innerHTML = '';
+                return;
+            }
+            parentCourseSummarySection.classList.remove('hidden');
+            parentCourseSummaryGrid.innerHTML = summaries.map(s => {
+                const grade = s.letterGrade || calculateLetterGrade(Number(s.finalPercentage || 0), 100);
+                const gradeStyle = getGradeStyle(grade);
+                const barWidth = Math.max(0, Math.min(100, Number(s.finalPercentage || 0))).toFixed(1);
+                const weightNote = s.calculationMode === 'weighted'
+                    ? `${escapeHtml(s.gradedWeightage)}% weight graded`
+                    : 'Unweighted average';
+                return `
+                    <div class="bg-white p-6 rounded-2xl shadow-sm border border-blue-100 flex flex-col justify-between">
+                        <div class="flex items-start justify-between gap-3 mb-4">
+                            <div>
+                                <h4 class="text-base font-bold text-gray-900">${escapeHtml(s.courseTitle || 'Course')}</h4>
+                                <p class="text-xs text-gray-500 mt-0.5">${escapeHtml(s.examCount)} exam(s) &bull; ${weightNote}</p>
+                            </div>
+                            <span class="px-3 py-1 rounded-lg text-xs font-black uppercase ${gradeStyle}">Grade ${escapeHtml(grade)}</span>
+                        </div>
+                        <div>
+                            <div class="flex justify-between items-baseline mb-1.5">
+                                <span class="text-2xl font-black text-gray-900">${escapeHtml(s.finalPercentage)}%</span>
+                                <span class="text-xs font-semibold text-gray-500">Passed ${escapeHtml(s.passedCount)} / ${escapeHtml(s.examCount)}</span>
+                            </div>
+                            <div class="w-full bg-gray-100 h-2 rounded-full overflow-hidden">
+                                <div class="bg-blue-600 h-full rounded-full" style="width: ${barWidth}%"></div>
+                            </div>
+                        </div>
+                    </div>
+                `;
+            }).join('');
         }
 
         function renderResults(results) {
@@ -102,21 +191,28 @@
             }
 
             resultsTableBody.innerHTML = results.map(r => {
-                const percent = ((r.obtainedMarks / r.exam.maxMarks) * 100).toFixed(0);
-                const grade = percent >= 80 ? 'A' : percent >= 70 ? 'B' : percent >= 60 ? 'C' : percent >= 50 ? 'D' : 'F';
+                const score = Number(r.obtainedMarks || 0);
+                const maxMarks = Number(r.exam?.maxMarks || 100) || 100;
+                const rawPct = (score / maxMarks) * 100;
+                const percent = Math.max(0, Math.min(100, rawPct)).toFixed(0);
+                const grade = r.letterGrade || calculateLetterGrade(score, maxMarks);
+                const gradeStyle = getGradeStyle(grade);
+                const examTitle = escapeHtml(r.exam?.title || 'Examination');
+                const examDate = r.exam?.date ? new Date(r.exam.date).toLocaleDateString() : '—';
+                const courseTitle = escapeHtml(r.exam?.course?.title || 'Course');
                 
                 return `
                     <tr class="hover:bg-gray-50 transition">
                         <td class="px-8 py-6">
-                            <div class="font-bold text-gray-900">${r.exam.title}</div>
-                            <div class="text-xs text-gray-400">Date: ${new Date(r.exam.date).toLocaleDateString()}</div>
+                            <div class="font-bold text-gray-900">${examTitle}</div>
+                            <div class="text-xs text-gray-400">Date: ${escapeHtml(examDate)}</div>
                         </td>
-                        <td class="px-8 py-6 text-gray-600 font-medium">${r.exam.course.title}</td>
+                        <td class="px-8 py-6 text-gray-600 font-medium">${courseTitle}</td>
                         <td class="px-8 py-6">
-                            <span class="font-bold text-gray-900">${r.obtainedMarks}</span><span class="text-gray-400 text-xs">/${r.exam.maxMarks}</span>
+                            <span class="font-bold text-gray-900">${escapeHtml(score)}</span><span class="text-gray-400 text-xs">/${escapeHtml(maxMarks)}</span>
                         </td>
                         <td class="px-8 py-6">
-                            <span class="px-3 py-1 bg-blue-100 text-blue-700 rounded-lg text-sm font-bold uppercase">${grade}</span>
+                            <span class="px-3 py-1 ${gradeStyle} rounded-lg text-sm font-bold uppercase">${escapeHtml(grade)}</span>
                         </td>
                         <td class="px-8 py-6 text-right">
                             <div class="w-24 bg-gray-100 rounded-full h-2 ml-auto">
@@ -144,8 +240,7 @@
                     }
                 });
 
-                fetchResults();
-                fetchChildren();
+                await fetchChildren();
             } catch (err) {
                 window.location.href = '/api/auth/login';
             }

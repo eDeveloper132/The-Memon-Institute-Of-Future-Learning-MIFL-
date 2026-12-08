@@ -1638,6 +1638,13 @@ describe('Admin Portal Audit Remediations (Isolated Mocked Unit Tests)', () => {
             } as any, resBadUpdate);
             expect(resBadUpdate.statusCode).toBe(400);
             expect(mockCourseFindByIdAndUpdate).not.toHaveBeenCalled();
+
+            // 4. Create rejects invalid scheduleDays -> 400
+            const resBadDays = makeRes();
+            await crudCourses.create({
+                body: { title: 'Physics', code: 'PHY102', scheduleDays: 'MonTue' },
+            } as any, resBadDays);
+            expect(resBadDays.statusCode).toBe(400);
         });
     });
 });

@@ -107,6 +107,7 @@
             <!-- Editor Content -->
             <div id="editorScrollContainer" class="flex-1 overflow-y-auto custom-scrollbar bg-gray-50/30">
                 <div id="editorContent" class="max-w-4xl mx-auto py-12 px-8 space-y-12 hidden">
+                    <div id="courseTagDaysBanner" class="hidden p-5 rounded-2xl bg-indigo-50 border border-indigo-200 text-indigo-900 flex flex-wrap items-center justify-between gap-3"></div>
                     <section id="summarySection" class="editor-section bg-white p-8 rounded-[2.5rem] border border-gray-100 shadow-sm">
                         <div class="flex items-center gap-3 mb-4">
                             <i class="fa-solid fa-align-left text-blue-500"></i>
@@ -196,8 +197,82 @@
             previewModal: document.getElementById('previewModal'),
             previewBody: document.getElementById('previewBody'),
             modalPreviewTitle: document.getElementById('modalPreviewTitle'),
-            globalPdfInput: document.getElementById('globalPdfInput')
+            globalPdfInput: document.getElementById('globalPdfInput'),
+            courseTagDaysBanner: document.getElementById('courseTagDaysBanner'),
         };
+
+        const ALL_WEEKDAYS = ['Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday', 'Sunday'];
+        const UTC_DOW_NAMES = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'];
+        const TAG_DAY_OPTIONS = {
+            MWF: ['Monday', 'Wednesday', 'Friday'],
+            TTS: ['Tuesday', 'Thursday', 'Saturday'],
+            Daily: ALL_WEEKDAYS,
+        };
+        const TAG_DAY_LABELS = {
+            MWF: 'MWF (Mon, Wed, Fri)',
+            TTS: 'TTS (Tue, Thu, Sat)',
+            Daily: 'Daily (Every Day)',
+        };
+
+        function getActiveScheduleDays() {
+            if (!activeEntity || activeEntity.type !== 'course') return null;
+            return activeEntity.data?.scheduleDays || null;
+        }
+
+        function getAllowedDaysForActive() {
+            const tag = getActiveScheduleDays();
+            return (tag && TAG_DAY_OPTIONS[tag]) ? TAG_DAY_OPTIONS[tag] : ALL_WEEKDAYS;
+        }
+
+        function getActiveDateBounds() {
+            if (!activeEntity || activeEntity.type !== 'course') return { min: '', max: '' };
+            const toKey = (iso) => {
+                if (!iso) return '';
+                const d = new Date(iso);
+                return Number.isNaN(d.getTime()) ? '' : d.toISOString().slice(0, 10);
+            };
+            return {
+                min: toKey(activeEntity.data?.startDate),
+                max: toKey(activeEntity.data?.endDate),
+            };
+        }
+
+        function renderCourseTagDaysBanner() {
+            const banner = els.courseTagDaysBanner;
+            if (!banner) return;
+            const tag = getActiveScheduleDays();
+            const bounds = getActiveDateBounds();
+            if (!tag && !bounds.min && !bounds.max) {
+                banner.classList.add('hidden');
+                banner.innerHTML = '';
+                return;
+            }
+            const label = tag ? (TAG_DAY_LABELS[tag] || tag) : 'Flexible Days';
+            const rangeText = bounds.min && bounds.max
+                ? `${bounds.min} to ${bounds.max}`
+                : bounds.min
+                    ? `Starts ${bounds.min}`
+                    : bounds.max
+                        ? `Ends ${bounds.max}`
+                        : '';
+            banner.innerHTML = `
+                <div class="flex items-start gap-3">
+                    <div class="w-10 h-10 rounded-xl bg-indigo-600 text-white flex items-center justify-center shrink-0">
+                        <i class="fa-solid fa-calendar-week"></i>
+                    </div>
+                    <div>
+                        <p class="text-xs font-black uppercase tracking-wider text-indigo-900">
+                            Course Tag Days: ${escapeHtml(label)}
+                        </p>
+                        <p class="text-xs text-indigo-700 mt-0.5">
+                            ${tag ? `Every module is required to include daily schedule entries matching ${escapeHtml(label)}.` : 'Schedule daily lessons within the course dates.'}
+                        </p>
+                    </div>
+                </div>
+                ${rangeText ? `<span class="px-3 py-1 rounded-full bg-white text-indigo-800 border border-indigo-200 text-xs font-bold"><i class="fa-regular fa-calendar mr-1"></i>${escapeHtml(rangeText)}</span>` : ''}
+            `;
+            banner.classList.remove('hidden');
+        }
 
         // --- INIT ---
         async function init() {
@@ -219,7 +294,7 @@
             const data = await res.json();
             allCourses = data.courses || [];
             els.courseSelect.innerHTML = '<option value="">Choose a course...</option>' + 
-                allCourses.map(c => `<option value="${escapeHtml(c._id)}">${escapeHtml(c.title)}</option>`).join('');
+                allCourses.map(c => `<option value="${escapeHtml(c._id)}">${escapeHtml(c.title)}${c.scheduleDays ? ` [${escapeHtml(c.scheduleDays)}]` : ''}</option>`).join('');
         }
 
         async function loadClass() {
@@ -258,6 +333,7 @@
             
             const isLocked = type === 'course' ? data.curriculumLocked : data.classCurriculumLocked;
             updateLockUI(isLocked);
+            renderCourseTagDaysBanner();
             renderEditor();
             renderSidebar();
         }
@@ -375,9 +451,13 @@
                 // Events
                 secDiv.querySelector('.sec-title').oninput = (e) => { sec.title = e.target.value; renderSidebar(); };
                 secDiv.querySelector('.sec-opt').onchange = (e) => { sec.isOptional = e.target.checked; renderSidebar(); };
-                secDiv.querySelector('.add-mod-btn').onclick = () => { 
-                    sec.modules.push({ title: '', description: '', duration: '', learningObjectives: [], resources: [], daySchedules: [] }); 
-                    renderEditor(); renderSidebar(); 
+                secDiv.querySelector('.add-mod-btn').onclick = () => {
+                    const allowedDays = getAllowedDaysForActive();
+                    const initialDays = getActiveScheduleDays()
+                        ? [{ dayOfWeek: allowedDays[0], topic: '', description: '' }]
+                        : [];
+                    sec.modules.push({ title: '', description: '', duration: '', learningObjectives: [], resources: [], daySchedules: initialDays });
+                    renderEditor(); renderSidebar();
                 };
                 secDiv.querySelector('.move-sec-up').onclick = () => { if (sIdx > 0) { [workingSections[sIdx], workingSections[sIdx-1]] = [workingSections[sIdx-1], workingSections[sIdx]]; renderEditor(); renderSidebar(); } };
                 secDiv.querySelector('.remove-sec-btn').onclick = () => { if (confirm('Delete section?')) { workingSections.splice(sIdx, 1); renderEditor(); renderSidebar(); }};
@@ -417,7 +497,9 @@
                     <!-- Day Schedules Section -->
                     <div class="pt-6 border-t border-gray-100">
                         <div class="flex justify-between items-center mb-4">
-                            <h5 class="text-[10px] font-black text-gray-400 uppercase tracking-[0.2em]">Daily Schedule</h5>
+                            <h5 class="text-[10px] font-black text-gray-400 uppercase tracking-[0.2em]">
+                                Daily Schedule ${getActiveScheduleDays() ? `<span class="ml-1 text-indigo-600">(${escapeHtml(getActiveScheduleDays())} Required)</span>` : ''}
+                            </h5>
                             ${canEdit ? '<button class="add-day-btn px-3 py-1.5 bg-blue-50 text-blue-600 rounded-lg text-[9px] font-black uppercase tracking-widest hover:bg-blue-600 hover:text-white transition-all">+ Add Day</button>' : ''}
                         </div>
                         <div class="days-list space-y-3"></div>
@@ -455,13 +537,25 @@
             };
 
             const renderDays = () => {
-                daysCont.innerHTML = (mod.daySchedules || []).map((d, dIdx) => `
-                    <div class="day-row flex items-center gap-4 p-3 bg-white/50 rounded-2xl group/day relative">
-                        <div class="flex flex-col gap-1 w-24 shrink-0">
-                            <select class="day-dow bg-transparent border-none text-[10px] font-black text-blue-600 uppercase outline-none" data-didx="${dIdx}" ${!canEdit ? 'disabled' : ''}>
-                                ${['Monday','Tuesday','Wednesday','Thursday','Friday','Saturday','Sunday'].map(day => `<option value="${day}" ${d.dayOfWeek === day ? 'selected' : ''}>${day}</option>`).join('')}
+                const allowedDays = getAllowedDaysForActive();
+                const bounds = getActiveDateBounds();
+                const minAttr = bounds.min ? `min="${escapeHtml(bounds.min)}"` : '';
+                const maxAttr = bounds.max ? `max="${escapeHtml(bounds.max)}"` : '';
+
+                daysCont.innerHTML = (mod.daySchedules || []).map((d, dIdx) => {
+                    const isInvalidExisting = d.dayOfWeek && !allowedDays.includes(d.dayOfWeek);
+                    const dayOptions = [
+                        ...(isInvalidExisting ? [`<option value="${escapeHtml(d.dayOfWeek)}" selected>${escapeHtml(d.dayOfWeek)} (Off-Schedule)</option>`] : []),
+                        ...allowedDays.map(day => `<option value="${day}" ${d.dayOfWeek === day ? 'selected' : ''}>${day}</option>`),
+                    ].join('');
+
+                    return `
+                    <div class="day-row flex items-center gap-4 p-3 ${isInvalidExisting ? 'bg-red-50/70 border border-red-200' : 'bg-white/50'} rounded-2xl group/day relative">
+                        <div class="flex flex-col gap-1 w-28 shrink-0">
+                            <select class="day-dow bg-transparent border-none text-[10px] font-black ${isInvalidExisting ? 'text-red-600' : 'text-blue-600'} uppercase outline-none" data-didx="${dIdx}" ${!canEdit ? 'disabled' : ''}>
+                                ${dayOptions}
                             </select>
-                            <input type="date" class="day-date bg-transparent border-none text-[9px] text-gray-400 outline-none" value="${d.date ? new Date(d.date).toISOString().split('T')[0] : ''}" data-didx="${dIdx}" ${!canEdit ? 'readonly' : ''}>
+                            <input type="date" ${minAttr} ${maxAttr} class="day-date bg-transparent border-none text-[9px] text-gray-400 outline-none" value="${d.date ? new Date(d.date).toISOString().split('T')[0] : ''}" data-didx="${dIdx}" ${!canEdit ? 'readonly' : ''}>
                         </div>
                         <div class="flex-1 flex flex-col">
                             <input type="text" class="day-topic w-full bg-transparent border-none font-bold text-sm text-gray-800 outline-none focus:text-blue-600" value="${escapeHtml(d.topic)}" placeholder="What will be learned?" data-didx="${dIdx}" ${!canEdit ? 'readonly' : ''}>
@@ -471,7 +565,8 @@
                             <button class="rem-day text-gray-300 hover:text-red-500 transition" data-didx="${dIdx}"><i class="fa-solid fa-trash-can"></i></button>
                         </div>
                     </div>
-                `).join('');
+                `;
+                }).join('');
             };
 
             renderObjs(); renderRes(); renderDays();
@@ -485,10 +580,12 @@
             if (canEdit) {
                 div.querySelector('.add-obj-btn').onclick = () => { mod.learningObjectives.push(''); renderObjs(); };
                 div.querySelector('.add-res-btn').onclick = () => { mod.resources.push({ title: '', url: '' }); renderRes(); };
-                div.querySelector('.add-day-btn').onclick = () => { 
+                div.querySelector('.add-day-btn').onclick = () => {
                     if (!mod.daySchedules) mod.daySchedules = [];
-                    mod.daySchedules.push({ dayOfWeek: 'Monday', topic: '', description: '' }); 
-                    renderDays(); 
+                    const allowedDays = getAllowedDaysForActive();
+                    const nextDay = allowedDays[mod.daySchedules.length % allowedDays.length];
+                    mod.daySchedules.push({ dayOfWeek: nextDay, topic: '', description: '' });
+                    renderDays();
                 };
                 
                 div.querySelector('.upload-pdf-btn').onclick = () => {
@@ -522,7 +619,25 @@
                     if (dIdx !== undefined) {
                         if (el.classList.contains('day-topic')) mod.daySchedules[dIdx].topic = el.value;
                         if (el.classList.contains('day-desc')) mod.daySchedules[dIdx].description = el.value;
-                        if (el.classList.contains('day-date')) mod.daySchedules[dIdx].date = el.value ? new Date(el.value) : null;
+                        if (el.classList.contains('day-date')) {
+                            const val = el.value;
+                            if (val) {
+                                const parsed = new Date(`${val}T00:00:00.000Z`);
+                                const dayName = !Number.isNaN(parsed.getTime()) ? UTC_DOW_NAMES[parsed.getUTCDay()] : null;
+                                const allowedDays = getAllowedDaysForActive();
+                                const tag = getActiveScheduleDays();
+                                if (tag && dayName && !allowedDays.includes(dayName)) {
+                                    showToast(`Date ${val} is a ${dayName}, which is not in ${TAG_DAY_LABELS[tag] || tag}`, 'error');
+                                } else if (dayName && allowedDays.includes(dayName)) {
+                                    mod.daySchedules[dIdx].dayOfWeek = dayName;
+                                    const dowSelect = el.closest('.day-row')?.querySelector('.day-dow');
+                                    if (dowSelect) dowSelect.value = dayName;
+                                }
+                                mod.daySchedules[dIdx].date = parsed;
+                            } else {
+                                mod.daySchedules[dIdx].date = null;
+                            }
+                        }
                     }
                 });
 
@@ -611,6 +726,52 @@
 
         els.saveBtn.onclick = async () => {
             const sections = scrapeCurriculum();
+
+            // Client-side tag-day guard (mirrors strict backend validation)
+            const tag = getActiveScheduleDays();
+            if (tag) {
+                const allowedDays = getAllowedDaysForActive();
+                const bounds = getActiveDateBounds();
+                const tagLabel = TAG_DAY_LABELS[tag] || tag;
+                const totalModules = sections.reduce((sum, s) => sum + ((s.modules || []).length), 0);
+                if (totalModules === 0) {
+                    showToast(`Please add at least one module with a scheduled day topic on ${tagLabel} before deploying.`, 'error');
+                    return;
+                }
+                for (let sIdx = 0; sIdx < sections.length; sIdx++) {
+                    const sec = sections[sIdx];
+                    for (let mIdx = 0; mIdx < (sec.modules || []).length; mIdx++) {
+                        const mod = sec.modules[mIdx];
+                        if (!mod.daySchedules || mod.daySchedules.length === 0) {
+                            showToast(`Module "${mod.title || `#${mIdx + 1}`}" must include at least one scheduled day topic on ${tagLabel}`, 'error');
+                            return;
+                        }
+                        for (const d of mod.daySchedules) {
+                            if (!allowedDays.includes(d.dayOfWeek)) {
+                                showToast(`"${d.dayOfWeek}" is not allowed for ${tagLabel} (Module: ${mod.title || `#${mIdx + 1}`})`, 'error');
+                                return;
+                            }
+                            if (d.date) {
+                                const dayKey = new Date(d.date).toISOString().slice(0, 10);
+                                const actualDay = UTC_DOW_NAMES[new Date(`${dayKey}T00:00:00.000Z`).getUTCDay()];
+                                if (!allowedDays.includes(actualDay) || actualDay !== d.dayOfWeek) {
+                                    showToast(`Date ${dayKey} (${actualDay}) does not match "${d.dayOfWeek}" for ${tagLabel}`, 'error');
+                                    return;
+                                }
+                                if (bounds.min && dayKey < bounds.min) {
+                                    showToast(`Date ${dayKey} is earlier than course start date (${bounds.min})`, 'error');
+                                    return;
+                                }
+                                if (bounds.max && dayKey > bounds.max) {
+                                    showToast(`Date ${dayKey} is later than course end date (${bounds.max})`, 'error');
+                                    return;
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
             const data = {
                 [activeEntity.type === 'course' ? 'outline' : 'classOutline']: els.outline.value,
                 [activeEntity.type === 'course' ? 'curriculumSections' : 'classCurriculumSections']: sections

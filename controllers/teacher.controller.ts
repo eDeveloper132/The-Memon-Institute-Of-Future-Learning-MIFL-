@@ -14,12 +14,46 @@ import { NotificationService } from '../services/notification.service.js';
 import { getPortalBaseUrl } from '../services/mail.service.js';
 import { sanityService, isSafeAssetUrl } from '../services/sanity.service.js';
 import { canDirectMessage } from '../services/messaging.service.js';
-import { isAttendanceDateAllowedForCourse } from '../services/courseSchedule.service.js';
+import {
+    isAttendanceDateAllowedForCourse,
+    computeCourseAttendancePerformance,
+    validateCurriculumForCourseSchedule,
+} from '../services/courseSchedule.service.js';
+import { calculateLetterGrade } from '../services/grading.service.js';
 import mongoose from 'mongoose';
 import chalk from 'chalk';
 
 const VALID_ATTENDANCE_STATUSES = new Set(['present', 'absent', 'late', 'excused']);
 const MAX_ACTIVITY_DURATION_MS = 24 * 60 * 60 * 1000;
+const MAX_ACTIVITY_NAME_LENGTH = 200;
+const ACTIVITY_DURATION_REGEX = /^(\d{2}):([0-5]\d):([0-5]\d)$/;
+
+function formatDurationMs(ms: number): string {
+    const totalSec = Math.max(0, Math.floor(ms / 1000));
+    const hh = Math.floor(totalSec / 3600);
+    const mm = Math.floor((totalSec % 3600) / 60);
+    const ss = totalSec % 60;
+    return `${String(hh).padStart(2, '0')}:${String(mm).padStart(2, '0')}:${String(ss).padStart(2, '0')}`;
+}
+
+function parseDurationStringToMs(raw: unknown): { ok: true; duration: string; seconds: number } | { ok: false; message: string } {
+    if (typeof raw !== 'string') {
+        return { ok: false, message: 'Duration must be formatted as HH:MM:SS' };
+    }
+    const trimmed = raw.trim();
+    const match = ACTIVITY_DURATION_REGEX.exec(trimmed);
+    if (!match) {
+        return { ok: false, message: 'Duration must be formatted as HH:MM:SS with valid minutes and seconds (00-59)' };
+    }
+    const hh = parseInt(match[1] ?? '0', 10);
+    const mm = parseInt(match[2] ?? '0', 10);
+    const ss = parseInt(match[3] ?? '0', 10);
+    const seconds = hh * 3600 + mm * 60 + ss;
+    if (seconds * 1000 > MAX_ACTIVITY_DURATION_MS) {
+        return { ok: false, message: 'Duration must be between 1ms and 24 hours' };
+    }
+    return { ok: true, duration: trimmed, seconds };
+}
 
 function getRequestBaseUrl(req: any): string {
     const protocol = String(req.headers?.['x-forwarded-proto'] || req.protocol || 'https');
@@ -72,7 +106,7 @@ async function authorizeTeacherTarget(
         if (!mongoose.Types.ObjectId.isValid(String(params.courseId))) {
             return { ok: false, status: 400, message: 'Invalid course ID' };
         }
-        courseDoc = await Course.findById(params.courseId).select('title teacher enrolledStudents batches startDate endDate');
+        courseDoc = await Course.findById(params.courseId).select('title teacher enrolledStudents batches startDate endDate scheduleDays');
         if (!courseDoc) {
             return { ok: false, status: 404, message: 'Course not found' };
         }
@@ -241,12 +275,28 @@ export const saveActivityTime = async (req: any, res: Response) => {
         if (!['class', 'course'].includes(targetType)) {
             return res.status(400).json({ message: 'Invalid targetType; must be class or course' });
         }
-        if (!activityName || !String(activityName).trim()) {
+        const trimmedName = typeof activityName === 'string' ? activityName.trim() : '';
+        if (!trimmedName) {
             return res.status(400).json({ message: 'Activity name is required' });
+        }
+        if (trimmedName.length > MAX_ACTIVITY_NAME_LENGTH) {
+            return res.status(400).json({ message: `Activity name must be at most ${MAX_ACTIVITY_NAME_LENGTH} characters` });
         }
         const parsedMs = Number(durationMs);
         if (!Number.isFinite(parsedMs) || parsedMs <= 0 || parsedMs > MAX_ACTIVITY_DURATION_MS) {
             return res.status(400).json({ message: 'Duration must be between 1ms and 24 hours' });
+        }
+
+        let finalDuration = formatDurationMs(parsedMs);
+        if (duration !== undefined && duration !== null && String(duration).trim() !== '') {
+            const parsedDuration = parseDurationStringToMs(duration);
+            if (!parsedDuration.ok) {
+                return res.status(400).json({ message: parsedDuration.message });
+            }
+            if (Math.floor(parsedMs / 1000) !== parsedDuration.seconds) {
+                return res.status(400).json({ message: 'Duration string does not match durationMs' });
+            }
+            finalDuration = parsedDuration.duration;
         }
 
         const auth = await authorizeTeacherTarget(
@@ -265,14 +315,18 @@ export const saveActivityTime = async (req: any, res: Response) => {
             teacher: req.user.id,
             targetType,
             targetId,
-            activityName: String(activityName).trim(),
-            duration: String(duration || `${Math.round(parsedMs / 1000)}s`),
+            activityName: trimmedName,
+            duration: finalDuration,
             durationMs: parsedMs,
         });
 
         await activityTime.populate('student', 'name');
+        const doc: any = typeof activityTime.toObject === 'function' ? activityTime.toObject() : { ...activityTime };
+        doc.targetName = targetType === 'class'
+            ? (auth.classDoc?.name || 'Unknown Class')
+            : (auth.courseDoc?.title || 'Unknown Course');
 
-        res.status(201).json({ message: 'Activity time saved', activityTime });
+        res.status(201).json({ message: 'Activity time saved', activityTime: doc });
     } catch (error) {
         console.error(chalk.red('[Teacher Controller] saveActivityTime error:'), error);
         res.status(500).json({ message: 'Internal server error' });
@@ -308,12 +362,46 @@ export const getActivityTimes = async (req: any, res: Response) => {
 export const updateActivityTime = async (req: any, res: Response) => {
     try {
         const { id } = req.params;
+        if (!mongoose.Types.ObjectId.isValid(String(id))) {
+            return res.status(400).json({ message: 'Invalid activity ID' });
+        }
+
         const { activityName, duration, durationMs } = req.body;
+        const trimmedName = typeof activityName === 'string' ? activityName.trim() : '';
+        if (!trimmedName) {
+            return res.status(400).json({ message: 'Activity name is required' });
+        }
+        if (trimmedName.length > MAX_ACTIVITY_NAME_LENGTH) {
+            return res.status(400).json({ message: `Activity name must be at most ${MAX_ACTIVITY_NAME_LENGTH} characters` });
+        }
+
+        let parsedDuration: { ok: true; duration: string; seconds: number } | null = null;
+        if (duration !== undefined && duration !== null && String(duration).trim() !== '') {
+            const check = parseDurationStringToMs(duration);
+            if (!check.ok) {
+                return res.status(400).json({ message: check.message });
+            }
+            parsedDuration = check;
+        }
+
+        const hasExplicitMs = durationMs !== undefined && durationMs !== null && durationMs !== '';
+        const parsedMs = hasExplicitMs
+            ? Number(durationMs)
+            : (parsedDuration ? parsedDuration.seconds * 1000 : NaN);
+
+        if (!Number.isFinite(parsedMs) || parsedMs <= 0 || parsedMs > MAX_ACTIVITY_DURATION_MS) {
+            return res.status(400).json({ message: 'Duration must be between 1ms and 24 hours' });
+        }
+        if (parsedDuration && Math.floor(parsedMs / 1000) !== parsedDuration.seconds) {
+            return res.status(400).json({ message: 'Duration string does not match durationMs' });
+        }
+
+        const finalDuration = parsedDuration ? parsedDuration.duration : formatDurationMs(parsedMs);
 
         const activity = await ActivityTime.findOneAndUpdate(
             { _id: id, teacher: req.user.id },
-            { activityName, duration, durationMs },
-            { new: true }
+            { activityName: trimmedName, duration: finalDuration, durationMs: parsedMs },
+            { new: true, runValidators: true }
         ).populate('student', 'name');
 
         if (!activity) return res.status(404).json({ message: 'Activity not found or unauthorized' });
@@ -337,6 +425,10 @@ export const updateActivityTime = async (req: any, res: Response) => {
 export const deleteActivityTime = async (req: any, res: Response) => {
     try {
         const { id } = req.params;
+        if (!mongoose.Types.ObjectId.isValid(String(id))) {
+            return res.status(400).json({ message: 'Invalid activity ID' });
+        }
+
         const activity = await ActivityTime.findOneAndDelete({ _id: id, teacher: req.user.id });
         
         if (!activity) return res.status(404).json({ message: 'Activity not found or unauthorized' });
@@ -370,6 +462,15 @@ export const updateCourseCurriculum = async (req: any, res: Response) => {
         // Lock check
         if (course.curriculumLocked && req.user.role !== 'admin') {
             return res.status(403).json({ message: 'Curriculum is locked for modification' });
+        }
+
+        // Enforce course tag days (MWF / TTS / Daily) and optional start/end schedule window
+        const scheduleValidation = validateCurriculumForCourseSchedule(course, curriculumSections);
+        if (!scheduleValidation.ok) {
+            return res.status(400).json({
+                message: scheduleValidation.message || 'Curriculum does not match course tag days',
+                violations: scheduleValidation.violations,
+            });
         }
 
         course.outline = outline;
@@ -429,7 +530,7 @@ export const getTeacherCourses = async (req: any, res: Response) => {
     try {
         const teacherId = req.user.id;
         const courses = await Course.find({ teacher: teacherId })
-            .select('title batches outline curriculumSections curriculumLocked startDate endDate');
+            .select('title batches outline curriculumSections curriculumLocked startDate endDate scheduleDays');
         res.status(200).json({ courses });
     } catch (error: any) {
         res.status(500).json({ message: 'Internal server error' });
@@ -575,6 +676,21 @@ export const getAttendanceStats = async (req: any, res: Response) => {
         const studentIds = Array.from(auth.rosterIds);
         const allRecords = studentIds.length > 0 ? await Attendance.find(query) : [];
 
+        if (auth.courseDoc) {
+            const perf = computeCourseAttendancePerformance(auth.courseDoc, studentIds, allRecords as any);
+            return res.status(200).json({
+                totalStudents: studentIds.length,
+                avgAttendance: perf.avgAttendance,
+                atRiskCount: perf.atRiskCount,
+                hasRecords: perf.hasRecords,
+                scheduleDays: perf.scheduleDays,
+                scheduleDaysLabel: perf.scheduleDaysLabel,
+                expectedScheduledSessions: perf.expectedScheduledSessions,
+                conductedScheduledSessions: perf.conductedScheduledSessions,
+                studentPercentages: perf.studentStats,
+            });
+        }
+
         const studentStats = studentIds.map((sid) => {
             const studentRecords = allRecords.filter((r) => String(r.student) === sid);
             if (studentRecords.length === 0) {
@@ -638,7 +754,7 @@ export const getAttendanceData = async (req: any, res: Response) => {
         const records = await Attendance.find(recordFilter);
         const attendanceLock = auth.courseDoc
             ? isAttendanceDateAllowedForCourse(auth.courseDoc, date ? String(date) : queryDate)
-            : { allowed: true, status: 'unscheduled', startDate: null, endDate: null, message: null };
+            : { allowed: true, status: 'unscheduled', startDate: null, endDate: null, scheduleDays: null, scheduleDaysLabel: null, message: null };
 
         res.status(200).json({
             students,
@@ -685,6 +801,7 @@ export const markAttendance = async (req: any, res: Response) => {
                     code: windowCheck.code,
                     startDate: windowCheck.startDate,
                     endDate: windowCheck.endDate,
+                    scheduleDays: windowCheck.scheduleDays,
                 });
             }
         }
@@ -1251,40 +1368,103 @@ export const deleteMaterial = async (req: any, res: Response) => {
  */
 export const createQuiz = async (req: any, res: Response) => {
     try {
-        const { title, description, course, class: classId, batch, duration, startTime, questions, isActive } = req.body;
+        const { title, description, course, class: classId, batch, duration, startTime, questions, isActive } = req.body || {};
+
+        const trimmedTitle = typeof title === 'string' ? title.trim() : '';
+        if (!trimmedTitle) {
+            return res.status(400).json({ message: 'Quiz title is required' });
+        }
+        if (!course) {
+            return res.status(400).json({ message: 'Course is required' });
+        }
+
         const auth = await authorizeTeacherTarget(req, {
             classId: classId ? String(classId) : undefined,
-            courseId: course ? String(course) : undefined,
+            courseId: String(course),
             batch: batch ? String(batch) : undefined,
         } as any);
         if (!auth.ok) {
             return res.status(auth.status).json({ message: auth.message });
         }
 
+        if (classId && auth.classDoc && auth.courseDoc) {
+            const { cohortMismatch } = resolveExamCohortIds({
+                class: auth.classDoc,
+                course: auth.courseDoc,
+            });
+            if (cohortMismatch) {
+                return res.status(400).json({
+                    message: 'Selected class has no students enrolled in the chosen course',
+                });
+            }
+        }
+
         const parsedDuration = Number(duration);
         if (!Number.isFinite(parsedDuration) || parsedDuration <= 0) {
             return res.status(400).json({ message: 'Quiz duration must be a positive number of minutes' });
         }
+
+        let parsedStartTime = new Date();
+        if (startTime !== undefined && startTime !== null && String(startTime).trim() !== '') {
+            parsedStartTime = new Date(startTime);
+            if (Number.isNaN(parsedStartTime.getTime())) {
+                return res.status(400).json({ message: 'A valid quiz startTime is required' });
+            }
+        }
+
         if (!Array.isArray(questions) || questions.length === 0) {
             return res.status(400).json({ message: 'Quiz must contain at least one question' });
         }
+        for (let i = 0; i < questions.length; i++) {
+            const q = questions[i];
+            if (!q || typeof q.questionText !== 'string' || !q.questionText.trim()) {
+                return res.status(400).json({ message: `Question #${i + 1} must have questionText` });
+            }
+            if (!Array.isArray(q.options) || q.options.length < 2) {
+                return res.status(400).json({ message: `Question #${i + 1} must have at least 2 options` });
+            }
+            const ansIdx = Number(q.correctAnswer);
+            if (!Number.isInteger(ansIdx) || ansIdx < 0 || ansIdx >= q.options.length) {
+                return res.status(400).json({ message: `Question #${i + 1} has an invalid correctAnswer index` });
+            }
+        }
 
         const quizPayload: Record<string, unknown> = {
-            title: String(title || '').trim(),
+            title: trimmedTitle,
             course,
             duration: parsedDuration,
+            startTime: parsedStartTime,
             questions,
             isActive: isActive !== false,
             teacher: req.user.id,
         };
         if (typeof description === 'string') quizPayload.description = description.trim();
-        if (startTime !== undefined && startTime !== null && startTime !== '') quizPayload.startTime = startTime;
+        if (classId) quizPayload.class = classId;
+        if (batch && String(batch).trim()) {
+            quizPayload.batch = auth.matchedBatch?._id
+                ? String(auth.matchedBatch._id)
+                : String(batch).trim();
+        }
 
         const quiz: any = await Quiz.create(quizPayload);
 
-        // Vercel-safe BCC notification to authorized target students
+        // Vercel-safe BCC notification scoped to exact authorized target cohort
         try {
-            const targetIds = Array.from(auth.rosterIds);
+            let targetIds: string[];
+            if (classId && auth.classDoc && auth.courseDoc && !batch) {
+                const { eligibleIds } = resolveExamCohortIds({
+                    class: auth.classDoc,
+                    course: auth.courseDoc,
+                });
+                targetIds = Array.from(eligibleIds);
+            } else if (classId && auth.classDoc && batch) {
+                const classMembers = new Set<string>();
+                auth.classDoc.students?.forEach((s: any) => classMembers.add(String(s)));
+                auth.classDoc.batches?.forEach((b: any) => b.students?.forEach((s: any) => classMembers.add(String(s))));
+                targetIds = Array.from(auth.rosterIds).filter((id) => classMembers.has(id));
+            } else {
+                targetIds = Array.from(auth.rosterIds);
+            }
             if (targetIds.length > 0) {
                 const baseUrl = getRequestBaseUrl(req);
                 await NotificationService.sendToMany({
@@ -1365,13 +1545,31 @@ export function resolveExamCohortIds(exam: { class?: any; course?: any }): {
  */
 export const createExam = async (req: any, res: Response) => {
     try {
-        const { title, course: courseId, class: classId, date, maxMarks, passingMarks } = req.body || {};
+        const {
+            title,
+            course: courseId,
+            class: classId,
+            type,
+            date,
+            maxMarks,
+            passingMarks,
+            weightage,
+            description,
+        } = req.body || {};
 
         if (!title || typeof title !== 'string' || !title.trim()) {
             return res.status(400).json({ message: 'Exam title is required' });
         }
         if (!courseId) {
             return res.status(400).json({ message: 'Course is required' });
+        }
+
+        const VALID_EXAM_TYPES = new Set(['midterm', 'final', 'quiz', 'assignment']);
+        const normalizedType = type !== undefined && type !== null && String(type).trim() !== ''
+            ? String(type).trim().toLowerCase()
+            : 'midterm';
+        if (!VALID_EXAM_TYPES.has(normalizedType)) {
+            return res.status(400).json({ message: 'Invalid exam type; must be midterm, final, quiz, or assignment' });
         }
 
         const auth = await authorizeTeacherTarget(req, {
@@ -1412,14 +1610,26 @@ export const createExam = async (req: any, res: Response) => {
             return res.status(400).json({ message: `passingMarks must be between 0 and ${parsedMaxMarks}` });
         }
 
+        const parsedWeightage = weightage !== undefined && weightage !== null && weightage !== ''
+            ? Number(weightage)
+            : 100;
+        if (!Number.isFinite(parsedWeightage) || parsedWeightage < 0 || parsedWeightage > 100) {
+            return res.status(400).json({ message: 'weightage must be a number between 0 and 100' });
+        }
+
         const examPayload: Record<string, unknown> = {
             title: title.trim(),
             course: courseId,
+            type: normalizedType,
             date: parsedDate,
             maxMarks: parsedMaxMarks,
             passingMarks: parsedPassingMarks,
+            weightage: parsedWeightage,
         };
         if (classId) examPayload.class = classId;
+        if (typeof description === 'string' && description.trim()) {
+            examPayload.description = description.trim();
+        }
 
         const exam: any = await Exam.create(examPayload);
         const course = auth.courseDoc;
@@ -1534,6 +1744,7 @@ export const recordGrade = async (req: any, res: Response) => {
             const studentDoc = await User.findById(studentId).select('name parent');
             const totalMarks = exam.maxMarks;
             const percentage = totalMarks ? Math.round((numericMarks / Number(totalMarks)) * 100) : undefined;
+            const letterGrade = totalMarks ? calculateLetterGrade(numericMarks, Number(totalMarks)) : undefined;
             const baseUrl = getRequestBaseUrl(req);
 
             const tasks: Promise<unknown>[] = [
@@ -1550,7 +1761,7 @@ export const recordGrade = async (req: any, res: Response) => {
                         score: obtainedMarks,
                         maxScore: totalMarks,
                         percentage,
-                        grade: (grade as any)?.grade,
+                        grade: letterGrade,
                         feedback: remarks,
                         examId,
                         gradeId: grade._id,
@@ -1576,7 +1787,7 @@ export const recordGrade = async (req: any, res: Response) => {
                             score: obtainedMarks,
                             maxScore: totalMarks,
                             percentage,
-                            grade: (grade as any)?.grade,
+                            grade: letterGrade,
                             feedback: remarks,
                             studentName: studentDoc.name,
                             isParent: true,

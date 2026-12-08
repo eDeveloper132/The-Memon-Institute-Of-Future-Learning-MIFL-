@@ -49,6 +49,7 @@ const courseSchema = new Schema<ICourse>(
         monthlyFee: { type: Number, default: 0 },
         startDate: { type: Date },
         endDate: { type: Date },
+        scheduleDays: { type: String, enum: ['MWF', 'TTS', 'Daily'] },
     },
     { timestamps: true }
 );

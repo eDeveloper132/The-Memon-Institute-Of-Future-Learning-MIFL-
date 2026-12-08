@@ -19,6 +19,7 @@ const mockEnrollmentFindById = jest.fn<any>();
 const mockEnrollmentFindOneAndUpdate = jest.fn<any>();
 const mockEnrollmentFindByIdAndUpdate = jest.fn<any>();
 const mockAttendanceBulkWrite = jest.fn<any>();
+const mockAttendanceFind = jest.fn<any>();
 const mockUserFind = jest.fn<any>();
 
 const mockNotifySend = jest.fn<any>().mockResolvedValue({ notified: true, emailed: false });
@@ -70,7 +71,7 @@ jest.unstable_mockModule('../schemas/models/enrollmentRequest.model.js', () => (
 
 jest.unstable_mockModule('../schemas/models/attendance.model.js', () => ({
     Attendance: {
-        find: jest.fn<any>(),
+        find: mockAttendanceFind,
         bulkWrite: mockAttendanceBulkWrite,
         findOneAndUpdate: jest.fn<any>(),
         exists: jest.fn<any>(),
@@ -99,12 +100,16 @@ jest.unstable_mockModule('../services/emailTemplates.js', () => ({
 
 const { getAvailableOpportunities, applyForEnrollment } = await import('../controllers/enrollment.controller.js');
 const { processEnrollmentRequest } = await import('../controllers/admin.controller.js');
-const { getMyRoadmaps } = await import('../controllers/student.controller.js');
-const { markAttendance } = await import('../controllers/teacher.controller.js');
+const { getMyRoadmaps, getMyAttendance } = await import('../controllers/student.controller.js');
+const { markAttendance, getAttendanceStats, updateCourseCurriculum } = await import('../controllers/teacher.controller.js');
 const {
     parseCourseScheduleDates,
+    parseCourseScheduleDays,
     evaluateCourseSchedule,
     isAttendanceDateAllowedForCourse,
+    countScheduledCourseSessions,
+    computeCourseAttendancePerformance,
+    validateCurriculumForCourseSchedule,
 } = await import('../services/courseSchedule.service.js');
 
 function makeRes() {
@@ -698,5 +703,353 @@ describe('Student Portal Course Batch Selection (Isolated Mocked Unit Tests)', (
         } as any, resActive);
         expect(resActive.statusCode).toBe(200);
         expect(mockAttendanceBulkWrite).toHaveBeenCalledTimes(1);
+    });
+
+    it('enforces MWF / TTS / Daily tag days in attendance marking and schedule-aligned performance records', async () => {
+        // 1. Tag day parser validation
+        expect(parseCourseScheduleDays('mwf')).toEqual({ ok: true, value: 'MWF' });
+        expect(parseCourseScheduleDays('TTS')).toEqual({ ok: true, value: 'TTS' });
+        expect(parseCourseScheduleDays('daily')).toEqual({ ok: true, value: 'Daily' });
+        expect(parseCourseScheduleDays('MonTue').ok).toBe(false);
+
+        // 2. Schedule-day enforcement (2026-12-07=Mon, 2026-12-08=Tue, 2026-12-09=Wed, 2026-12-10=Thu, 2026-12-11=Fri, 2026-12-12=Sat)
+        const mwfCourse = { startDate: '2026-12-01', endDate: '2026-12-31', scheduleDays: 'MWF' as const };
+        const ttsCourse = { startDate: '2026-12-01', endDate: '2026-12-31', scheduleDays: 'TTS' as const };
+        const dailyCourse = { startDate: '2026-12-01', endDate: '2026-12-31', scheduleDays: 'Daily' as const };
+
+        expect(isAttendanceDateAllowedForCourse(mwfCourse, '2026-12-07', '2026-12-08')).toMatchObject({ allowed: true }); // Monday OK
+        expect(isAttendanceDateAllowedForCourse(mwfCourse, '2026-12-08', '2026-12-08')).toMatchObject({ allowed: false, code: 'NON_SCHEDULED_DAY' }); // Tuesday blocked
+        expect(isAttendanceDateAllowedForCourse(ttsCourse, '2026-12-08', '2026-12-08')).toMatchObject({ allowed: true }); // Tuesday OK
+        expect(isAttendanceDateAllowedForCourse(ttsCourse, '2026-12-09', '2026-12-08')).toMatchObject({ allowed: false, code: 'NON_SCHEDULED_DAY' }); // Wednesday blocked
+        expect(isAttendanceDateAllowedForCourse(dailyCourse, '2026-12-06', '2026-12-08')).toMatchObject({ allowed: true }); // Sunday OK on Daily
+
+        // 3. Expected session count from Dec 7 (Mon) to Dec 13 (Sun): MWF=3, TTS=3, Daily=7
+        expect(countScheduledCourseSessions({ startDate: '2026-12-07', endDate: '2026-12-13', scheduleDays: 'MWF' }, '2026-12-13')).toBe(3);
+        expect(countScheduledCourseSessions({ startDate: '2026-12-07', endDate: '2026-12-13', scheduleDays: 'TTS' }, '2026-12-13')).toBe(3);
+        expect(countScheduledCourseSessions({ startDate: '2026-12-07', endDate: '2026-12-13', scheduleDays: 'Daily' }, '2026-12-13')).toBe(7);
+
+        // 4. Performance records exclude off-day records and compute standings accurately
+        const perf = computeCourseAttendancePerformance(
+            { startDate: '2026-12-07', endDate: '2026-12-13', scheduleDays: 'MWF' },
+            ['s1', 's2'],
+            [
+                { student: 's1', status: 'present', date: '2026-12-07' }, // Mon (counted)
+                { student: 's1', status: 'present', date: '2026-12-09' }, // Wed (counted)
+                { student: 's1', status: 'absent', date: '2026-12-08' },  // Tue (off-day -> ignored!)
+                { student: 's2', status: 'present', date: '2026-12-07' }, // Mon (counted)
+                { student: 's2', status: 'absent', date: '2026-12-09' },  // Wed (counted)
+            ],
+            '2026-12-13'
+        );
+        expect(perf.expectedScheduledSessions).toBe(3);
+        expect(perf.conductedScheduledSessions).toBe(2);
+        expect(perf.studentStats[0]).toMatchObject({ sid: 's1', totalSessions: 2, present: 2, percentage: 100, standing: 'Excellent' });
+        expect(perf.studentStats[1]).toMatchObject({ sid: 's2', totalSessions: 2, present: 1, percentage: 50, standing: 'At Risk' });
+        expect(perf.avgAttendance).toBe('75%');
+        expect(perf.atRiskCount).toBe(1);
+
+        // 5. Controller-level markAttendance rejects non-scheduled day (400 NON_SCHEDULED_DAY) and getAttendanceStats returns schedule metadata
+        const teacherId = new mongoose.Types.ObjectId().toString();
+        const studentId = new mongoose.Types.ObjectId();
+        const courseId = new mongoose.Types.ObjectId().toString();
+        const batchId = new mongoose.Types.ObjectId();
+
+        // Pick a date within an active window that is definitely Tuesday (not MWF): find next/prev Tuesday near today
+        const now = new Date();
+        const pastStart = new Date(now.getTime() - 14 * 24 * 60 * 60 * 1000);
+        const futureEnd = new Date(now.getTime() + 14 * 24 * 60 * 60 * 1000);
+        const tuesday = new Date(now);
+        const diffToTue = (2 - tuesday.getUTCDay() + 7) % 7;
+        tuesday.setUTCDate(tuesday.getUTCDate() + diffToTue);
+        const tuesdayStr = tuesday.toISOString().slice(0, 10);
+
+        mockCourseFindById.mockReturnValueOnce(makeChain({
+            _id: courseId,
+            title: 'MWF Course',
+            teacher: teacherId,
+            startDate: pastStart,
+            endDate: futureEnd,
+            scheduleDays: 'MWF',
+            enrolledStudents: [studentId],
+            batches: [{ _id: batchId, name: 'Batch 1', students: [studentId] }],
+        }));
+        const resOffDay = makeRes();
+        await markAttendance({
+            user: { id: teacherId, role: 'teacher' },
+            body: {
+                courseId,
+                batchId: String(batchId),
+                date: tuesdayStr,
+                attendanceData: [{ studentId: String(studentId), status: 'present' }],
+            },
+        } as any, resOffDay);
+        expect(resOffDay.statusCode).toBe(400);
+        expect(resOffDay.body.code).toBe('NON_SCHEDULED_DAY');
+        expect(mockAttendanceBulkWrite).not.toHaveBeenCalled();
+
+        // getAttendanceStats returns scheduleDays and expectedScheduledSessions for the MWF course
+        mockCourseFindById.mockReturnValueOnce(makeChain({
+            _id: courseId,
+            title: 'MWF Course',
+            teacher: teacherId,
+            startDate: pastStart,
+            endDate: futureEnd,
+            scheduleDays: 'MWF',
+            enrolledStudents: [studentId],
+            batches: [{ _id: batchId, name: 'Batch 1', students: [studentId] }],
+        }));
+        mockAttendanceFind.mockReturnValueOnce(makeChain([]));
+        const resStats = makeRes();
+        await getAttendanceStats({
+            user: { id: teacherId, role: 'teacher' },
+            query: { courseId, batchId: String(batchId) },
+        } as any, resStats);
+        expect(resStats.statusCode).toBe(200);
+        expect(resStats.body).toMatchObject({
+            scheduleDays: 'MWF',
+            scheduleDaysLabel: 'MWF (Mon, Wed, Fri)',
+        });
+        expect(resStats.body.expectedScheduledSessions).toBeGreaterThan(0);
+    });
+
+    it('closes PHR 225 audit gaps: uncapped student coursePerformance, future-dated record exclusion, and O(1) multi-year session count', async () => {
+        // 1. O(1) session count across >10-year span (2020-01-01 to 2030-12-31 = 4,018 days, well beyond old 1,826-day cap)
+        expect(
+            countScheduledCourseSessions(
+                { startDate: '2020-01-01', endDate: '2030-12-31', scheduleDays: 'Daily' },
+                '2030-12-31'
+            )
+        ).toBe(4018);
+        // 4018 days = 574 full weeks (574 * 3 = 1722 MWF days), 0 remainder
+        expect(
+            countScheduledCourseSessions(
+                { startDate: '2020-01-01', endDate: '2030-12-31', scheduleDays: 'MWF' },
+                '2030-12-31'
+            )
+        ).toBe(1722);
+
+        // 2. Future-dated attendance record (2026-12-11 Fri) is excluded when upToDate is 2026-12-09 (Wed)
+        const perfUpToWed = computeCourseAttendancePerformance(
+            { startDate: '2026-12-07', endDate: '2026-12-31', scheduleDays: 'MWF' },
+            ['s1'],
+            [
+                { student: 's1', status: 'present', date: '2026-12-07' }, // Mon (counted)
+                { student: 's1', status: 'absent', date: '2026-12-09' },  // Wed (counted)
+                { student: 's1', status: 'present', date: '2026-12-11' }, // Fri (future -> excluded!)
+            ],
+            '2026-12-09'
+        );
+        expect(perfUpToWed.expectedScheduledSessions).toBe(2);
+        expect(perfUpToWed.conductedScheduledSessions).toBe(2);
+        expect(perfUpToWed.studentStats[0]).toMatchObject({
+            sid: 's1',
+            totalSessions: 2,
+            present: 1,
+            absent: 1,
+            percentage: 50,
+            standing: 'At Risk',
+        });
+
+        // 3. getMyAttendance uses uncapped course attendance history even when UI records are capped via limit=1
+        const studentId = new mongoose.Types.ObjectId().toString();
+        const courseId = new mongoose.Types.ObjectId();
+
+        // Find two recent MWF dates in the past so both are within [startDate, today] and on MWF
+        const now = new Date();
+        const pastMwfDates: string[] = [];
+        const probe = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate()));
+        while (pastMwfDates.length < 3) {
+            if ([1, 3, 5].includes(probe.getUTCDay())) {
+                pastMwfDates.push(probe.toISOString().slice(0, 10));
+            }
+            probe.setUTCDate(probe.getUTCDate() - 1);
+        }
+        const startDate = new Date(`${pastMwfDates[2]}T00:00:00.000Z`);
+        const endDate = new Date(now.getTime() + 14 * 24 * 60 * 60 * 1000);
+
+        // First Attendance.find = capped recent UI records (limit=1 -> returns only 1 row)
+        mockAttendanceFind.mockReturnValueOnce(makeChain([
+            { _id: new mongoose.Types.ObjectId(), student: studentId, course: { _id: courseId, title: 'Algorithms' }, status: 'present', date: pastMwfDates[0] },
+        ]));
+        // Course.find = student's enrolled course
+        mockCourseFind.mockReturnValueOnce(makeChain([
+            { _id: courseId, title: 'Algorithms', code: 'CS301', startDate, endDate, scheduleDays: 'MWF' },
+        ]));
+        // Second Attendance.find = uncapped full course history (returns all 3 MWF rows)
+        mockAttendanceFind.mockReturnValueOnce(makeChain([
+            { student: studentId, course: courseId, status: 'present', date: pastMwfDates[0] },
+            { student: studentId, course: courseId, status: 'present', date: pastMwfDates[1] },
+            { student: studentId, course: courseId, status: 'absent', date: pastMwfDates[2] },
+        ]));
+
+        const resAtt = makeRes();
+        await getMyAttendance({ user: { id: studentId }, query: { limit: '1' } } as any, resAtt);
+
+        expect(resAtt.statusCode).toBe(200);
+        expect(resAtt.body.records).toHaveLength(1);
+        expect(resAtt.body.coursePerformance).toHaveLength(1);
+        expect(resAtt.body.coursePerformance[0]).toMatchObject({
+            courseId: String(courseId),
+            title: 'Algorithms',
+            scheduleDays: 'MWF',
+            totalSessions: 3,
+            present: 2,
+            absent: 1,
+            percentage: 67,
+            standing: 'At Risk',
+        });
+    });
+
+    it('requires teacher course curriculum daySchedules to match course tag days (MWF/TTS/Daily) and schedule dates', async () => {
+        const mwfCourse = { startDate: '2026-12-01', endDate: '2026-12-31', scheduleDays: 'MWF' as const };
+        const ttsCourse = { startDate: '2026-12-01', endDate: '2026-12-31', scheduleDays: 'TTS' as const };
+
+        // 0. Empty curriculum array or sections with 0 modules on scheduled course -> rejected (PHR 229)
+        expect(validateCurriculumForCourseSchedule(mwfCourse, []).ok).toBe(false);
+        expect(
+            validateCurriculumForCourseSchedule(mwfCourse, [{ title: 'Week 1', modules: [] }]).ok
+        ).toBe(false);
+
+        // 1. Module missing daySchedules on MWF course -> rejected
+        expect(
+            validateCurriculumForCourseSchedule(mwfCourse, [
+                { title: 'Week 1', modules: [{ title: 'Intro', description: 'Basics', daySchedules: [] }] },
+            ]).ok
+        ).toBe(false);
+
+        // 2. Off-schedule dayOfWeek (Tuesday on MWF) -> rejected
+        expect(
+            validateCurriculumForCourseSchedule(mwfCourse, [
+                {
+                    title: 'Week 1',
+                    modules: [{ title: 'Intro', description: 'Basics', daySchedules: [{ dayOfWeek: 'Tuesday', topic: 'HTML' }] }],
+                },
+            ]).ok
+        ).toBe(false);
+
+        // 3. Date mismatches dayOfWeek (2026-12-09 is Wed, selected Monday) -> rejected
+        expect(
+            validateCurriculumForCourseSchedule(mwfCourse, [
+                {
+                    title: 'Week 1',
+                    modules: [{ title: 'Intro', description: 'Basics', daySchedules: [{ dayOfWeek: 'Monday', date: '2026-12-09', topic: 'HTML' }] }],
+                },
+            ]).ok
+        ).toBe(false);
+
+        // 4. Date outside course start/end range -> rejected
+        expect(
+            validateCurriculumForCourseSchedule(mwfCourse, [
+                {
+                    title: 'Week 1',
+                    modules: [{ title: 'Intro', description: 'Basics', daySchedules: [{ dayOfWeek: 'Monday', date: '2027-01-04', topic: 'HTML' }] }],
+                },
+            ]).ok
+        ).toBe(false);
+
+        // 5. Valid MWF curriculum (2026-12-07 Mon, 2026-12-09 Wed) -> accepted
+        expect(
+            validateCurriculumForCourseSchedule(mwfCourse, [
+                {
+                    title: 'Week 1',
+                    modules: [{
+                        title: 'Intro',
+                        description: 'Basics',
+                        daySchedules: [
+                            { dayOfWeek: 'Monday', date: '2026-12-07', topic: 'HTML' },
+                            { dayOfWeek: 'Wednesday', date: '2026-12-09', topic: 'CSS' },
+                        ],
+                    }],
+                },
+            ]).ok
+        ).toBe(true);
+
+        // 6. Legacy course without scheduleDays -> backward-compatible pass (even when empty)
+        expect(validateCurriculumForCourseSchedule({}, []).ok).toBe(true);
+        expect(
+            validateCurriculumForCourseSchedule({}, [
+                { title: 'Week 1', modules: [{ title: 'Intro', description: 'Basics', daySchedules: [] }] },
+            ]).ok
+        ).toBe(true);
+
+        // 7. Controller-level updateCourseCurriculum blocks off-schedule curriculum (400) and saves compliant TTS curriculum (200)
+        const teacherId = new mongoose.Types.ObjectId().toString();
+        const courseId = new mongoose.Types.ObjectId().toString();
+        const saveMock = jest.fn<any>().mockResolvedValue(undefined);
+
+        mockCourseFindById.mockReturnValueOnce(makeChain({
+            _id: courseId,
+            title: 'TTS Course',
+            teacher: teacherId,
+            curriculumLocked: false,
+            ...ttsCourse,
+            save: saveMock,
+        }));
+        const resBad = makeRes();
+        await updateCourseCurriculum({
+            params: { id: courseId },
+            user: { id: teacherId, role: 'teacher' },
+            body: {
+                outline: 'Course summary',
+                curriculumSections: [
+                    {
+                        title: 'Unit 1',
+                        modules: [{ title: 'Mod 1', description: 'Desc', daySchedules: [{ dayOfWeek: 'Monday', topic: 'Wrong day' }] }],
+                    },
+                ],
+            },
+        } as any, resBad);
+        expect(resBad.statusCode).toBe(400);
+        expect(saveMock).not.toHaveBeenCalled();
+
+        // Controller-level updateCourseCurriculum also rejects empty curriculumSections on scheduled course (400)
+        mockCourseFindById.mockReturnValueOnce(makeChain({
+            _id: courseId,
+            title: 'TTS Course',
+            teacher: teacherId,
+            curriculumLocked: false,
+            ...ttsCourse,
+            save: saveMock,
+        }));
+        const resEmpty = makeRes();
+        await updateCourseCurriculum({
+            params: { id: courseId },
+            user: { id: teacherId, role: 'teacher' },
+            body: { outline: 'Course summary', curriculumSections: [] },
+        } as any, resEmpty);
+        expect(resEmpty.statusCode).toBe(400);
+        expect(saveMock).not.toHaveBeenCalled();
+
+        mockCourseFindById.mockReturnValueOnce(makeChain({
+            _id: courseId,
+            title: 'TTS Course',
+            teacher: teacherId,
+            curriculumLocked: false,
+            ...ttsCourse,
+            save: saveMock,
+        }));
+        const resGood = makeRes();
+        await updateCourseCurriculum({
+            params: { id: courseId },
+            user: { id: teacherId, role: 'teacher' },
+            body: {
+                outline: 'Course summary',
+                curriculumSections: [
+                    {
+                        title: 'Unit 1',
+                        modules: [{
+                            title: 'Mod 1',
+                            description: 'Desc',
+                            daySchedules: [
+                                { dayOfWeek: 'Tuesday', date: '2026-12-08', topic: 'Topic A' },
+                                { dayOfWeek: 'Thursday', date: '2026-12-10', topic: 'Topic B' },
+                            ],
+                        }],
+                    },
+                ],
+            },
+        } as any, resGood);
+        expect(resGood.statusCode).toBe(200);
+        expect(saveMock).toHaveBeenCalledTimes(1);
     });
 });

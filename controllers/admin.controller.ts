@@ -23,7 +23,7 @@ import { ActivityTime } from '../schemas/models/activityTime.model.js';
 import { ChatGroup } from '../schemas/models/chatGroup.model.js';
 import { RoleChangeLog } from '../schemas/models/roleChangeLog.model.js';
 import { Notification } from '../schemas/models/notification.model.js';
-import { parseCourseScheduleDates } from '../services/courseSchedule.service.js';
+import { parseCourseScheduleDates, parseCourseScheduleDays } from '../services/courseSchedule.service.js';
 import chalk from 'chalk';
 
 const VALID_ATTENDANCE_STATUSES = new Set(['present', 'absent', 'late', 'excused']);
@@ -1134,12 +1134,18 @@ export const crudCourses = {
             if (!parsedDates.ok) {
                 return res.status(400).json({ message: parsedDates.message });
             }
+            const parsedDays = parseCourseScheduleDays(req.body?.scheduleDays);
+            if (!parsedDays.ok) {
+                return res.status(400).json({ message: parsedDays.message });
+            }
 
             const createPayload: Record<string, unknown> = { ...(req.body || {}) };
             if (parsedDates.startDate instanceof Date) createPayload.startDate = parsedDates.startDate;
             else delete createPayload.startDate;
             if (parsedDates.endDate instanceof Date) createPayload.endDate = parsedDates.endDate;
             else delete createPayload.endDate;
+            if (parsedDays.value) createPayload.scheduleDays = parsedDays.value;
+            else delete createPayload.scheduleDays;
 
             const course = await Course.create(createPayload);
             if (course.teacher) {
@@ -1211,6 +1217,15 @@ export const crudCourses = {
                 else if (parsedDates.startDate === null) unsetPayload.startDate = '';
                 if (parsedDates.endDate instanceof Date) updatePayload.endDate = parsedDates.endDate;
                 else if (parsedDates.endDate === null) unsetPayload.endDate = '';
+            }
+
+            if (Object.prototype.hasOwnProperty.call(req.body || {}, 'scheduleDays')) {
+                const parsedDays = parseCourseScheduleDays(req.body.scheduleDays);
+                if (!parsedDays.ok) {
+                    return res.status(400).json({ message: parsedDays.message });
+                }
+                if (parsedDays.value) updatePayload.scheduleDays = parsedDays.value;
+                else if (parsedDays.value === null) unsetPayload.scheduleDays = '';
             }
 
             const mongoUpdate: Record<string, unknown> = {};

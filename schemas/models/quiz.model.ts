@@ -6,6 +6,8 @@ const quizSchema = new Schema<IQuiz>(
         title: { type: String, required: true, trim: true },
         description: String,
         course: { type: Schema.Types.ObjectId, ref: 'Course', required: true },
+        class: { type: Schema.Types.ObjectId, ref: 'Class' },
+        batch: { type: String, trim: true },
         teacher: { type: Schema.Types.ObjectId, ref: 'User', required: true },
         duration: { type: Number, required: true },
         startTime: { type: Date, required: true },

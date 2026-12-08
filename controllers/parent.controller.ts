@@ -5,6 +5,8 @@ import { Fee } from '../schemas/models/fee.model.js';
 import { Grade } from '../schemas/models/exam.model.js';
 import { Notice } from '../schemas/models/notice.model.js';
 import { Message } from '../schemas/models/message.model.js';
+import { enrichGradeRecords, computeCourseWeightedSummaries } from '../services/grading.service.js';
+import mongoose from 'mongoose';
 import chalk from 'chalk';
 
 /**
@@ -36,15 +38,20 @@ export const getChildResults = async (req: any, res: Response) => {
     try {
         const { childId } = req.query;
         if (!childId) return res.status(400).json({ message: 'Child ID is required' });
+        if (!mongoose.Types.ObjectId.isValid(String(childId))) {
+            return res.status(400).json({ message: 'Invalid Child ID' });
+        }
 
-        const isAuthorized = await verifyChild(req.user.id, childId);
+        const isAuthorized = await verifyChild(req.user.id, String(childId));
         if (!isAuthorized) return res.status(403).json({ message: 'Unauthorized access to student record' });
 
-        const results = await Grade.find({ student: childId }).populate({
+        const rawResults = await Grade.find({ student: childId }).populate({
             path: 'exam',
             populate: { path: 'course', select: 'title' }
         });
-        res.status(200).json({ results });
+        const results = enrichGradeRecords(rawResults);
+        const courseSummaries = computeCourseWeightedSummaries(rawResults);
+        res.status(200).json({ results, courseSummaries });
     } catch (error) {
         res.status(500).json({ message: 'Internal server error' });
     }

@@ -32,6 +32,8 @@ export interface ICurriculumSection {
     order: number;
 }
 
+export type CourseScheduleDays = 'MWF' | 'TTS' | 'Daily';
+
 export interface ICourse extends Document {
     title: string;
     code: string; // e.g., 'MATH101'
@@ -47,6 +49,7 @@ export interface ICourse extends Document {
     monthlyFee: number; // NEW: Monthly tuition fee
     startDate?: Date;
     endDate?: Date;
+    scheduleDays?: CourseScheduleDays;
     enrolledStudents: Types.ObjectId[]; // Ref to User (Student)
     batches: ICourseBatch[];
     createdAt: Date;

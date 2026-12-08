@@ -36,7 +36,7 @@ export const getAvailableOpportunities = async (req: any, res: Response) => {
         
         const [classes, courses, requests] = await Promise.all([
             Class.find().select('name gradeLevel section enrollmentFee capacity classTeacher students batches').populate('classTeacher', 'name'),
-            Course.find().select('title code department enrollmentFee teacher enrolledStudents batches startDate endDate').populate('teacher', 'name'),
+            Course.find().select('title code department enrollmentFee teacher enrolledStudents batches startDate endDate scheduleDays').populate('teacher', 'name'),
             EnrollmentRequest.find({ student: studentId, status: 'pending' })
         ]);
 
@@ -93,6 +93,8 @@ export const getAvailableOpportunities = async (req: any, res: Response) => {
                         courseScheduleStatus: schedule.status,
                         startDate: schedule.startDate,
                         endDate: schedule.endDate,
+                        scheduleDays: schedule.scheduleDays,
+                        scheduleDaysLabel: schedule.scheduleDaysLabel,
                     }
                     : {}),
                 requestedBatchId: request?.batchId ? String(request.batchId) : null,

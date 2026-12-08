@@ -16,7 +16,14 @@ import { mailService, getPortalBaseUrl } from '../services/mail.service.js';
 import { emailTemplates } from '../services/emailTemplates.js';
 import { canDirectMessage, validateAttachments } from '../services/messaging.service.js';
 import { sanityService } from '../services/sanity.service.js';
-import { evaluateCourseSchedule } from '../services/courseSchedule.service.js';
+import {
+    evaluateCourseSchedule,
+    computeCourseAttendancePerformance,
+} from '../services/courseSchedule.service.js';
+import {
+    enrichGradeRecords,
+    computeCourseWeightedSummaries,
+} from '../services/grading.service.js';
 import mongoose from 'mongoose';
 import chalk from 'chalk';
 
@@ -270,13 +277,69 @@ export const enrollCourse = async (req: any, res: Response) => {
 
 export const getMyAttendance = async (req: any, res: Response) => {
     try {
+        const studentId = String(req.user.id);
         const limit = parseBoundedLimit(req.query?.limit, 200, 500);
-        const records = await Attendance.find({ student: req.user.id })
-            .populate('course', 'title')
-            .populate('class', 'name gradeLevel section')
-            .sort({ date: -1 })
-            .limit(limit);
-        res.status(200).json({ records });
+        const [records, enrolledCourses] = await Promise.all([
+            Attendance.find({ student: studentId })
+                .populate('course', 'title startDate endDate scheduleDays')
+                .populate('class', 'name gradeLevel section')
+                .sort({ date: -1 })
+                .limit(limit),
+            Course.find({
+                $or: [
+                    { enrolledStudents: studentId },
+                    { 'batches.students': studentId },
+                ],
+            }).select('title code startDate endDate scheduleDays'),
+        ]);
+
+        const enrolledCourseIds = (enrolledCourses || []).map((c: any) => c._id);
+        // Fetch complete uncapped attendance history for enrolled courses so performance is never truncated by UI row limit
+        const fullCourseAttendance = enrolledCourseIds.length > 0
+            ? await Attendance.find({
+                student: studentId,
+                course: { $in: enrolledCourseIds },
+            }).select('student course status date')
+            : [];
+
+        const coursePerformance = (enrolledCourses || []).map((course: any) => {
+            const cid = String(course._id);
+            const courseRecords = (fullCourseAttendance || []).filter(
+                (r: any) => r.course && String(r.course._id || r.course) === cid
+            );
+            const perf = computeCourseAttendancePerformance(course, [studentId], courseRecords as any);
+            const schedule = evaluateCourseSchedule(course);
+            const mine = perf.studentStats[0] || {
+                percentage: null,
+                hasRecords: false,
+                totalSessions: 0,
+                present: 0,
+                absent: 0,
+                late: 0,
+                excused: 0,
+                standing: 'No Records',
+            };
+            return {
+                courseId: cid,
+                title: course.title,
+                code: course.code || '',
+                scheduleDays: perf.scheduleDays,
+                scheduleDaysLabel: perf.scheduleDaysLabel,
+                courseScheduleStatus: schedule.status,
+                startDate: schedule.startDate,
+                endDate: schedule.endDate,
+                expectedScheduledSessions: perf.expectedScheduledSessions,
+                totalSessions: mine.totalSessions,
+                present: mine.present,
+                absent: mine.absent,
+                late: mine.late,
+                excused: mine.excused,
+                percentage: mine.percentage,
+                standing: mine.standing,
+            };
+        });
+
+        res.status(200).json({ records, coursePerformance });
     } catch (error) {
         res.status(500).json({ message: 'Internal server error' });
     }
@@ -285,14 +348,16 @@ export const getMyAttendance = async (req: any, res: Response) => {
 export const getMyResults = async (req: any, res: Response) => {
     try {
         const limit = parseBoundedLimit(req.query?.limit, 100, 300);
-        const results = await Grade.find({ student: req.user.id })
+        const rawResults = await Grade.find({ student: req.user.id })
             .populate({
                 path: 'exam',
                 populate: { path: 'course', select: 'title' }
             })
             .sort({ createdAt: -1 })
             .limit(limit);
-        res.status(200).json({ results });
+        const results = enrichGradeRecords(rawResults);
+        const courseSummaries = computeCourseWeightedSummaries(rawResults);
+        res.status(200).json({ results, courseSummaries });
     } catch (error) {
         res.status(500).json({ message: 'Internal server error' });
     }
@@ -561,6 +626,60 @@ export const getMyMaterials = async (req: any, res: Response) => {
 };
 
 /**
+ * Determine whether a student belongs to a quiz's required cohort.
+ * - Always requires enrollment in the quiz's course (direct or via any course batch).
+ * - When optional `quiz.class` is set, also requires membership in that class.
+ * - When optional `quiz.batch` is set, also requires membership in that specific batch.
+ * - Legacy quizzes without `class`/`batch` remain accessible course-wide.
+ */
+export function isStudentEligibleForQuiz(
+    quiz: { course?: any; class?: any; batch?: string },
+    studentId: string,
+    courseDoc: { enrolledStudents?: any[]; batches?: any[] } | null | undefined,
+    classDoc?: { _id?: any; students?: any[]; batches?: any[] } | null,
+    studentCurrentClassId?: string | null
+): boolean {
+    if (!courseDoc) return false;
+    const sid = String(studentId);
+    const inCourseDirect = Array.isArray(courseDoc.enrolledStudents)
+        && courseDoc.enrolledStudents.some((id: any) => String(id) === sid);
+    const courseBatches = Array.isArray(courseDoc.batches) ? courseDoc.batches : [];
+    const inAnyCourseBatch = courseBatches.some(
+        (b: any) => Array.isArray(b?.students) && b.students.some((id: any) => String(id) === sid)
+    );
+    if (!inCourseDirect && !inAnyCourseBatch) return false;
+
+    if (quiz.class) {
+        const targetClassId = String((quiz.class as any)?._id || quiz.class);
+        const inClassDirect = Array.isArray(classDoc?.students)
+            && classDoc!.students.some((id: any) => String(id) === sid);
+        const classBatches = Array.isArray(classDoc?.batches) ? classDoc!.batches : [];
+        const inClassBatch = classBatches.some(
+            (b: any) => Array.isArray(b?.students) && b.students.some((id: any) => String(id) === sid)
+        );
+        const matchesCurrentClass = Boolean(studentCurrentClassId && String(studentCurrentClassId) === targetClassId);
+        if (!inClassDirect && !inClassBatch && !matchesCurrentClass) return false;
+    }
+
+    if (quiz.batch && String(quiz.batch).trim()) {
+        const batchKey = String(quiz.batch).trim();
+        const classBatches = Array.isArray(classDoc?.batches) ? classDoc!.batches : [];
+        const matchedCourseBatch = courseBatches.find(
+            (b: any) => String(b?._id) === batchKey || (b?.name && String(b.name) === batchKey)
+        );
+        const matchedBatch = matchedCourseBatch || classBatches.find(
+            (b: any) => String(b?._id) === batchKey || (b?.name && String(b.name) === batchKey)
+        );
+        if (!matchedBatch) return false;
+        const inMatchedBatch = Array.isArray(matchedBatch.students)
+            && matchedBatch.students.some((id: any) => String(id) === sid);
+        if (!inMatchedBatch) return false;
+    }
+
+    return true;
+}
+
+/**
  * STUDENT - QUIZZES
  */
 export const getAvailableQuizzes = async (req: any, res: Response) => {
@@ -572,21 +691,55 @@ export const getAvailableQuizzes = async (req: any, res: Response) => {
                 { enrolledStudents: studentId },
                 { 'batches.students': studentId },
             ],
-        }).select('_id');
+        }).select('_id enrolledStudents batches');
         const courseIds = courses.map(c => c._id);
 
         if (courseIds.length === 0) {
             return res.status(200).json({ quizzes: [], attempts: [] });
         }
 
+        const courseMap = new Map<string, any>();
+        courses.forEach((c: any) => courseMap.set(String(c._id), c));
+
         const rawQuizzes = await Quiz.find({ course: { $in: courseIds }, isActive: true })
             .populate('course', 'title')
             .sort({ startTime: -1 })
             .limit(limit);
 
+        const scopedClassIds = Array.from(
+            new Set(
+                rawQuizzes
+                    .map((q: any) => (q.class ? String(q.class?._id || q.class) : null))
+                    .filter((cid): cid is string => Boolean(cid))
+            )
+        );
+
+        const classMap = new Map<string, any>();
+        let studentCurrentClassId: string | null = null;
+        if (scopedClassIds.length > 0) {
+            const [classDocs, userDoc] = await Promise.all([
+                Class.find({ _id: { $in: scopedClassIds } }).select('_id students batches'),
+                User.findById(studentId).select('currentClass'),
+            ]);
+            (classDocs || []).forEach((cls: any) => classMap.set(String(cls._id), cls));
+            studentCurrentClassId = userDoc?.currentClass ? String(userDoc.currentClass) : null;
+        }
+
+        const eligibleRawQuizzes = rawQuizzes.filter((q: any) => {
+            const qCourseId = String(q.course?._id || q.course);
+            const qClassId = q.class ? String(q.class?._id || q.class) : null;
+            return isStudentEligibleForQuiz(
+                q,
+                studentId,
+                courseMap.get(qCourseId),
+                qClassId ? classMap.get(qClassId) : null,
+                studentCurrentClassId
+            );
+        });
+
         // Strip answer keys from student-facing quiz payloads
-        const quizzes = rawQuizzes.map((q) => toStudentSafeQuiz(q));
-        const quizIds = rawQuizzes.map((q) => q._id);
+        const quizzes = eligibleRawQuizzes.map((q) => toStudentSafeQuiz(q));
+        const quizIds = eligibleRawQuizzes.map((q) => q._id);
         const attempts = quizIds.length > 0
             ? await QuizAttempt.find({ student: studentId, quiz: { $in: quizIds } })
             : [];
@@ -611,16 +764,21 @@ export const attemptQuiz = async (req: any, res: Response) => {
         if (!quiz) return res.status(404).json({ message: 'Quiz not found' });
         if (!quiz.isActive) return res.status(400).json({ message: 'Quiz is no longer active' });
 
-        // Verify course enrollment
-        const isEnrolled = await Course.exists({
-            _id: quiz.course,
-            $or: [
-                { enrolledStudents: studentId },
-                { 'batches.students': studentId },
-            ],
-        });
-        if (!isEnrolled) {
-            return res.status(403).json({ message: 'You are not enrolled in the course for this quiz' });
+        // Verify course enrollment AND optional class/batch cohort scoping
+        const [courseDoc, classDoc, studentClassUser] = await Promise.all([
+            Course.findById(quiz.course).select('_id enrolledStudents batches'),
+            quiz.class ? Class.findById(quiz.class).select('_id students batches') : Promise.resolve(null),
+            quiz.class ? User.findById(studentId).select('currentClass') : Promise.resolve(null),
+        ]);
+        const eligible = isStudentEligibleForQuiz(
+            quiz,
+            studentId,
+            courseDoc,
+            classDoc,
+            studentClassUser?.currentClass ? String(studentClassUser.currentClass) : null
+        );
+        if (!eligible) {
+            return res.status(403).json({ message: 'You are not eligible to attempt this quiz cohort' });
         }
 
         // Enforce schedule startTime and duration window server-side (60s grace buffer for network latency/auto-submit)
@@ -813,7 +971,7 @@ export const getMyRoadmaps = async (req: any, res: Response) => {
                 { 'batches.students': studentId }
             ]
         })
-            .select('title code outline curriculumSections batches teacher updatedAt startDate endDate')
+            .select('title code outline curriculumSections batches teacher updatedAt startDate endDate scheduleDays')
             .populate('teacher', 'name');
 
         const myCourses = (rawCourses || []).map((course: any) => {
@@ -829,6 +987,8 @@ export const getMyRoadmaps = async (req: any, res: Response) => {
                 courseScheduleStatus: schedule.status,
                 startDate: schedule.startDate,
                 endDate: schedule.endDate,
+                scheduleDays: schedule.scheduleDays,
+                scheduleDaysLabel: schedule.scheduleDaysLabel,
             };
         });
 

@@ -18,32 +18,107 @@
                 <h2 class="text-3xl font-bold text-gray-900">Exam Results</h2>
                 <p class="text-gray-500 mt-2">Record and publish student marks and report cards.</p>
             </div>
-            <div class="flex gap-4">
-                <button id="exportReportsBtn" type="button" class="bg-green-600 text-white px-6 py-2 rounded-lg font-bold hover:bg-green-700 transition flex items-center shadow-md">
+            <div class="flex gap-3">
+                <button id="openCreateExamBtn" type="button" class="bg-blue-600 text-white px-5 py-2 rounded-lg font-bold hover:bg-blue-700 transition flex items-center shadow-md">
+                    <i class="fa-solid fa-plus mr-2"></i> Create Exam
+                </button>
+                <button id="exportReportsBtn" type="button" class="bg-green-600 text-white px-5 py-2 rounded-lg font-bold hover:bg-green-700 transition flex items-center shadow-md">
                     <i class="fa-solid fa-file-export mr-2"></i> Export Reports
                 </button>
             </div>
         </div>
 
-        <div class="bg-white rounded-xl shadow-sm overflow-hidden">
+        <div class="bg-white rounded-xl shadow-sm overflow-x-auto">
             <table class="w-full text-left">
                 <thead class="bg-gray-50 border-b border-gray-200">
                     <tr>
                         <th class="px-6 py-4 text-sm font-semibold text-gray-700">Exam Title</th>
                         <th class="px-6 py-4 text-sm font-semibold text-gray-700">Course</th>
+                        <th class="px-6 py-4 text-sm font-semibold text-gray-700">Type</th>
                         <th class="px-6 py-4 text-sm font-semibold text-gray-700">Date</th>
-                        <th class="px-6 py-4 text-sm font-semibold text-gray-700">Max Marks</th>
+                        <th class="px-6 py-4 text-sm font-semibold text-gray-700">Marks (Max / Pass)</th>
+                        <th class="px-6 py-4 text-sm font-semibold text-gray-700">Weightage</th>
                         <th class="px-6 py-4 text-sm font-semibold text-gray-700">Actions</th>
                     </tr>
                 </thead>
                 <tbody id="resultsTableBody" class="divide-y divide-gray-200">
                     <tr>
-                        <td colspan="5" class="px-6 py-10 text-center text-gray-500">Loading exams...</td>
+                        <td colspan="7" class="px-6 py-10 text-center text-gray-500">Loading exams...</td>
                     </tr>
                 </tbody>
             </table>
         </div>
     </main>
+
+    <!-- Create Exam Modal -->
+    <div id="createExamModal" class="fixed inset-0 bg-black/60 backdrop-blur-sm z-[2000] hidden items-center justify-center p-4">
+        <div class="bg-white rounded-[2rem] w-full max-w-xl shadow-2xl overflow-hidden flex flex-col max-h-[90vh]">
+            <div class="px-8 py-6 border-b border-gray-100 flex justify-between items-center bg-gray-50/50">
+                <div>
+                    <h3 class="text-xl font-black text-gray-900 tracking-tight">Create New Exam</h3>
+                    <p class="text-xs text-gray-500 font-medium mt-0.5">Configure exam type, marks, passing threshold, and course weightage.</p>
+                </div>
+                <button id="closeCreateExamBtn" type="button" class="w-10 h-10 rounded-full hover:bg-red-50 hover:text-red-500 text-gray-400 transition flex items-center justify-center text-2xl font-bold">&times;</button>
+            </div>
+            <form id="createExamForm" class="p-8 space-y-4 overflow-y-auto">
+                <div>
+                    <label for="examTitleInput" class="block text-xs font-bold text-gray-600 uppercase mb-1">Exam Title *</label>
+                    <input id="examTitleInput" type="text" required placeholder="e.g. Midterm Assessment" class="w-full px-3 py-2 border border-gray-300 rounded-lg text-sm focus:ring-2 focus:ring-blue-500 outline-none">
+                </div>
+                <div class="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                    <div>
+                        <label for="examCourseSelect" class="block text-xs font-bold text-gray-600 uppercase mb-1">Course *</label>
+                        <select id="examCourseSelect" required class="w-full px-3 py-2 border border-gray-300 rounded-lg text-sm bg-white focus:ring-2 focus:ring-blue-500 outline-none">
+                            <option value="">Select Course...</option>
+                        </select>
+                    </div>
+                    <div>
+                        <label for="examClassSelect" class="block text-xs font-bold text-gray-600 uppercase mb-1">Class (Optional)</label>
+                        <select id="examClassSelect" class="w-full px-3 py-2 border border-gray-300 rounded-lg text-sm bg-white focus:ring-2 focus:ring-blue-500 outline-none">
+                            <option value="">All Course Students</option>
+                        </select>
+                    </div>
+                </div>
+                <div class="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                    <div>
+                        <label for="examTypeSelect" class="block text-xs font-bold text-gray-600 uppercase mb-1">Exam Type *</label>
+                        <select id="examTypeSelect" required class="w-full px-3 py-2 border border-gray-300 rounded-lg text-sm bg-white focus:ring-2 focus:ring-blue-500 outline-none">
+                            <option value="midterm">Midterm</option>
+                            <option value="final">Final</option>
+                            <option value="quiz">Quiz</option>
+                            <option value="assignment">Assignment</option>
+                        </select>
+                    </div>
+                    <div>
+                        <label for="examDateInput" class="block text-xs font-bold text-gray-600 uppercase mb-1">Exam Date *</label>
+                        <input id="examDateInput" type="date" required class="w-full px-3 py-2 border border-gray-300 rounded-lg text-sm focus:ring-2 focus:ring-blue-500 outline-none">
+                    </div>
+                </div>
+                <div class="grid grid-cols-1 sm:grid-cols-3 gap-4">
+                    <div>
+                        <label for="examMaxMarksInput" class="block text-xs font-bold text-gray-600 uppercase mb-1">Max Marks *</label>
+                        <input id="examMaxMarksInput" type="number" min="1" step="any" value="100" required class="w-full px-3 py-2 border border-gray-300 rounded-lg text-sm focus:ring-2 focus:ring-blue-500 outline-none">
+                    </div>
+                    <div>
+                        <label for="examPassingMarksInput" class="block text-xs font-bold text-gray-600 uppercase mb-1">Passing Marks</label>
+                        <input id="examPassingMarksInput" type="number" min="0" step="any" value="60" class="w-full px-3 py-2 border border-gray-300 rounded-lg text-sm focus:ring-2 focus:ring-blue-500 outline-none">
+                    </div>
+                    <div>
+                        <label for="examWeightageInput" class="block text-xs font-bold text-gray-600 uppercase mb-1">Weightage (%) *</label>
+                        <input id="examWeightageInput" type="number" min="0" max="100" step="any" value="30" required class="w-full px-3 py-2 border border-gray-300 rounded-lg text-sm focus:ring-2 focus:ring-blue-500 outline-none">
+                    </div>
+                </div>
+                <div>
+                    <label for="examDescriptionInput" class="block text-xs font-bold text-gray-600 uppercase mb-1">Description (Optional)</label>
+                    <textarea id="examDescriptionInput" rows="2" placeholder="Syllabus coverage or instructions..." class="w-full px-3 py-2 border border-gray-300 rounded-lg text-sm focus:ring-2 focus:ring-blue-500 outline-none"></textarea>
+                </div>
+                <div class="flex justify-end gap-3 pt-2">
+                    <button id="cancelCreateExamBtn" type="button" class="px-4 py-2 rounded-lg border border-gray-300 text-gray-700 text-sm font-bold hover:bg-gray-50 transition">Cancel</button>
+                    <button id="submitCreateExamBtn" type="submit" class="px-5 py-2 rounded-lg bg-blue-600 text-white text-sm font-bold hover:bg-blue-700 transition">Create Exam</button>
+                </div>
+            </form>
+        </div>
+    </div>
 
     <!-- Grading Modal -->
     <div id="gradingModal" class="fixed inset-0 bg-black/60 backdrop-blur-sm z-[2000] hidden items-center justify-center opacity-0 transition-opacity duration-300">
@@ -86,10 +161,139 @@
         const gradingTableBody = document.getElementById('gradingTableBody');
         const modalExamTitle = document.getElementById('modalExamTitle');
         const modalExamCourse = document.getElementById('modalExamCourse');
+        const createExamModal = document.getElementById('createExamModal');
+        const createExamForm = document.getElementById('createExamForm');
+        const examCourseSelect = document.getElementById('examCourseSelect');
+        const examClassSelect = document.getElementById('examClassSelect');
+        const submitCreateExamBtn = document.getElementById('submitCreateExamBtn');
         
         let currentExamId = null;
         let currentMaxMarks = 100;
         let loadedExams = [];
+
+        function setSelectOptions(selectEl, placeholderText, items) {
+            selectEl.textContent = '';
+            const placeholder = document.createElement('option');
+            placeholder.value = '';
+            placeholder.textContent = placeholderText;
+            selectEl.appendChild(placeholder);
+            items.forEach(({ value, label }) => {
+                const opt = document.createElement('option');
+                opt.value = String(value ?? '');
+                opt.textContent = String(label ?? '');
+                selectEl.appendChild(opt);
+            });
+        }
+
+        async function loadTeacherTargets() {
+            try {
+                const [coursesRes, classesRes] = await Promise.all([
+                    fetch('/api/teacher/courses'),
+                    fetch('/api/teacher/classes')
+                ]);
+                if (coursesRes.ok) {
+                    const { courses } = await coursesRes.json();
+                    setSelectOptions(
+                        examCourseSelect,
+                        'Select Course...',
+                        (courses || []).map(c => ({ value: c._id, label: c.title || 'Course' }))
+                    );
+                }
+                if (classesRes.ok) {
+                    const { classes } = await classesRes.json();
+                    setSelectOptions(
+                        examClassSelect,
+                        'All Course Students',
+                        (classes || []).map(c => ({ value: c._id, label: c.name || 'Class' }))
+                    );
+                }
+            } catch (err) {
+                console.error('Failed to load teacher courses/classes:', err);
+            }
+        }
+
+        function openCreateExamModal() {
+            createExamModal.classList.remove('hidden');
+            createExamModal.classList.add('flex');
+        }
+
+        function closeCreateExamModal() {
+            createExamModal.classList.add('hidden');
+            createExamModal.classList.remove('flex');
+        }
+
+        document.getElementById('openCreateExamBtn')?.addEventListener('click', openCreateExamModal);
+        document.getElementById('closeCreateExamBtn')?.addEventListener('click', closeCreateExamModal);
+        document.getElementById('cancelCreateExamBtn')?.addEventListener('click', closeCreateExamModal);
+        createExamModal?.addEventListener('click', (e) => {
+            if (e.target === createExamModal) closeCreateExamModal();
+        });
+
+        createExamForm?.addEventListener('submit', async (e) => {
+            e.preventDefault();
+            const title = document.getElementById('examTitleInput').value.trim();
+            const course = examCourseSelect.value;
+            const classId = examClassSelect.value;
+            const type = document.getElementById('examTypeSelect').value;
+            const date = document.getElementById('examDateInput').value;
+            const maxMarks = Number(document.getElementById('examMaxMarksInput').value);
+            const passingMarksRaw = document.getElementById('examPassingMarksInput').value;
+            const weightage = Number(document.getElementById('examWeightageInput').value);
+            const description = document.getElementById('examDescriptionInput').value.trim();
+
+            if (!title || !course || !date) {
+                showToast('Title, course, and date are required', 'error');
+                return;
+            }
+            if (!Number.isFinite(maxMarks) || maxMarks <= 0) {
+                showToast('Max marks must be greater than 0', 'error');
+                return;
+            }
+            if (passingMarksRaw !== '' && (Number(passingMarksRaw) < 0 || Number(passingMarksRaw) > maxMarks)) {
+                showToast(`Passing marks must be between 0 and ${maxMarks}`, 'error');
+                return;
+            }
+            if (!Number.isFinite(weightage) || weightage < 0 || weightage > 100) {
+                showToast('Weightage must be between 0 and 100', 'error');
+                return;
+            }
+
+            submitCreateExamBtn.disabled = true;
+            submitCreateExamBtn.textContent = 'Creating...';
+            try {
+                const payload = {
+                    title,
+                    course,
+                    type,
+                    date,
+                    maxMarks,
+                    weightage,
+                    ...(classId ? { class: classId } : {}),
+                    ...(passingMarksRaw !== '' ? { passingMarks: Number(passingMarksRaw) } : {}),
+                    ...(description ? { description } : {}),
+                };
+                const res = await fetch('/api/teacher/exams', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify(payload),
+                });
+                const data = await res.json().catch(() => ({}));
+                if (!res.ok) throw new Error(data.message || 'Failed to create exam');
+
+                showToast('Exam created successfully', 'success');
+                createExamForm.reset();
+                document.getElementById('examMaxMarksInput').value = '100';
+                document.getElementById('examPassingMarksInput').value = '60';
+                document.getElementById('examWeightageInput').value = '30';
+                closeCreateExamModal();
+                await fetchExams();
+            } catch (err) {
+                showToast(err.message || 'Failed to create exam', 'error');
+            } finally {
+                submitCreateExamBtn.disabled = false;
+                submitCreateExamBtn.textContent = 'Create Exam';
+            }
+        });
 
         function escapeHtml(val) {
             return String(val ?? '')
@@ -112,13 +316,16 @@
                 return;
             }
             const rows = [
-                ['Exam Title', 'Course', 'Class', 'Date', 'Max Marks'],
+                ['Exam Title', 'Course', 'Class', 'Type', 'Date', 'Max Marks', 'Passing Marks', 'Weightage (%)'],
                 ...loadedExams.map(ex => [
                     ex.title || '',
                     ex.course?.title || '',
                     ex.class?.name || '',
+                    ex.type || 'midterm',
                     ex.date ? new Date(ex.date).toISOString().split('T')[0] : '',
-                    ex.maxMarks ?? ''
+                    ex.maxMarks ?? '',
+                    ex.passingMarks ?? '',
+                    ex.weightage ?? ''
                 ])
             ];
             const csv = rows.map(r => r.map(escapeCsvCell).join(',')).join('\r\n');
@@ -140,13 +347,13 @@
                 loadedExams = exams || [];
                 renderExams(loadedExams);
             } catch (err) {
-                resultsTableBody.innerHTML = '<tr><td colspan="5" class="px-6 py-10 text-center text-red-500">Failed to load exams.</td></tr>';
+                resultsTableBody.innerHTML = '<tr><td colspan="7" class="px-6 py-10 text-center text-red-500">Failed to load exams.</td></tr>';
             }
         }
 
         function renderExams(exams) {
             if (!exams.length) {
-                resultsTableBody.innerHTML = '<tr><td colspan="5" class="px-6 py-10 text-center text-gray-500">No exams found.</td></tr>';
+                resultsTableBody.innerHTML = '<tr><td colspan="7" class="px-6 py-10 text-center text-gray-500">No exams found. Click "Create Exam" to schedule one.</td></tr>';
                 return;
             }
 
@@ -155,12 +362,21 @@
                 const contextName = exam.class
                     ? `${courseTitle} <span class="text-xs ml-2 bg-blue-100 text-blue-800 px-2 py-0.5 rounded-full">${escapeHtml(exam.class.name)}</span>`
                     : courseTitle;
+                const examType = escapeHtml(exam.type || 'midterm');
+                const passText = exam.passingMarks !== undefined && exam.passingMarks !== null
+                    ? ` / ${escapeHtml(exam.passingMarks)}`
+                    : '';
+                const weightageText = exam.weightage !== undefined && exam.weightage !== null
+                    ? `${escapeHtml(exam.weightage)}%`
+                    : '—';
                 return `
                 <tr class="hover:bg-gray-50 transition">
                     <td class="px-6 py-4 font-medium text-gray-900">${escapeHtml(exam.title)}</td>
                     <td class="px-6 py-4 text-gray-600">${contextName}</td>
+                    <td class="px-6 py-4"><span class="px-2.5 py-0.5 rounded-full text-xs font-bold uppercase bg-indigo-50 text-indigo-700">${examType}</span></td>
                     <td class="px-6 py-4 text-gray-600">${new Date(exam.date).toLocaleDateString()}</td>
-                    <td class="px-6 py-4 text-gray-600">${escapeHtml(exam.maxMarks)}</td>
+                    <td class="px-6 py-4 text-gray-600">${escapeHtml(exam.maxMarks)}${passText}</td>
+                    <td class="px-6 py-4 text-gray-600 font-semibold">${weightageText}</td>
                     <td class="px-6 py-4 flex gap-4">
                         <button class="text-blue-600 hover:underline font-bold" data-action="manage" data-id="${escapeHtml(exam._id)}" data-max="${escapeHtml(exam.maxMarks)}">Manage Marks</button>
                     </td>
@@ -311,7 +527,7 @@
                     }
                 });
 
-                await fetchExams();
+                await Promise.all([fetchExams(), loadTeacherTargets()]);
             } catch (err) {
                 window.location.href = '/api/auth/login';
             }

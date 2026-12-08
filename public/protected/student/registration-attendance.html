@@ -19,9 +19,32 @@
         </div>
 
         <!-- Attendance Stats -->
-        <div id="attendanceStats" class="grid grid-cols-1 md:grid-cols-3 gap-6 mb-12">
+        <div id="attendanceStats" class="grid grid-cols-1 md:grid-cols-3 gap-6 mb-10">
             <ui-spinner text="Calculating stats..."></ui-spinner>
         </div>
+
+        <!-- Schedule-Based Course Performance Breakdown -->
+        <section id="coursePerformanceSection" class="hidden mb-10 bg-white rounded-2xl shadow-sm border border-gray-100 overflow-hidden">
+            <div class="p-6 border-b border-gray-100">
+                <h3 class="text-xl font-bold text-gray-900">Course Attendance Performance</h3>
+                <p class="text-xs text-gray-500 mt-1">Performance records calculated according to each course's scheduled tag days (MWF, TTS, or Daily) and active dates.</p>
+            </div>
+            <div class="overflow-x-auto">
+                <table class="w-full text-left border-collapse">
+                    <thead class="bg-gray-50 text-gray-500 text-xs uppercase font-black tracking-wider border-b border-gray-100">
+                        <tr>
+                            <th class="px-6 py-3.5">Course</th>
+                            <th class="px-6 py-3.5">Schedule Days</th>
+                            <th class="px-6 py-3.5">Status</th>
+                            <th class="px-6 py-3.5">Scheduled Sessions</th>
+                            <th class="px-6 py-3.5">Present / Marked</th>
+                            <th class="px-6 py-3.5">Performance</th>
+                        </tr>
+                    </thead>
+                    <tbody id="coursePerformanceBody" class="divide-y divide-gray-100 text-sm"></tbody>
+                </table>
+            </div>
+        </section>
 
         <!-- Detailed Records -->
         <div class="bg-white rounded-2xl shadow-sm border border-gray-100 overflow-hidden">
@@ -85,15 +108,64 @@
                     throw new Error('Failed to fetch attendance');
                 }
                 
-                const { records } = await res.json();
+                const { records, coursePerformance } = await res.json();
                 allRecords = (records || []).sort((a, b) => new Date(b.date) - new Date(a.date));
                 
                 renderStats(allRecords);
+                renderCoursePerformance(coursePerformance || []);
                 populateFilters(allRecords);
                 renderTable(allRecords);
             } catch (err) {
                 showToast('Failed to load attendance', 'error');
             }
+        }
+
+        function renderCoursePerformance(list) {
+            const section = document.getElementById('coursePerformanceSection');
+            const tbody = document.getElementById('coursePerformanceBody');
+            if (!section || !tbody) return;
+            if (!Array.isArray(list) || list.length === 0) {
+                section.classList.add('hidden');
+                return;
+            }
+            section.classList.remove('hidden');
+            tbody.innerHTML = list.map((c) => {
+                const statusBadge = c.courseScheduleStatus === 'not_started'
+                    ? '<span class="px-2.5 py-1 rounded-full text-[10px] font-black uppercase bg-amber-100 text-amber-800">Not Started</span>'
+                    : c.courseScheduleStatus === 'ended'
+                        ? '<span class="px-2.5 py-1 rounded-full text-[10px] font-black uppercase bg-red-100 text-red-700">Ended</span>'
+                        : '<span class="px-2.5 py-1 rounded-full text-[10px] font-black uppercase bg-emerald-100 text-emerald-700">Active</span>';
+                const standingClass = c.standing === 'Excellent'
+                    ? 'bg-emerald-100 text-emerald-800'
+                    : c.standing === 'Good'
+                        ? 'bg-blue-100 text-blue-800'
+                        : c.standing === 'At Risk'
+                            ? 'bg-red-100 text-red-700'
+                            : 'bg-gray-100 text-gray-500';
+                const pctText = c.percentage !== null && c.percentage !== undefined ? `${c.percentage}%` : 'N/A';
+                return `
+                    <tr class="hover:bg-gray-50 transition">
+                        <td class="px-6 py-4">
+                            <div class="font-bold text-gray-900">${escapeHtml(c.title)}</div>
+                            ${c.code ? `<div class="text-[11px] font-mono text-gray-400">${escapeHtml(c.code)}</div>` : ''}
+                        </td>
+                        <td class="px-6 py-4">
+                            ${c.scheduleDays
+                                ? `<span class="inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-indigo-50 text-indigo-700 border border-indigo-200 text-xs font-bold">${escapeHtml(c.scheduleDaysLabel || c.scheduleDays)}</span>`
+                                : '<span class="text-xs text-gray-400 italic">Any Day</span>'}
+                        </td>
+                        <td class="px-6 py-4">${statusBadge}</td>
+                        <td class="px-6 py-4 text-xs font-semibold text-gray-700">${c.expectedScheduledSessions > 0 ? `${c.expectedScheduledSessions} elapsed` : '—'}</td>
+                        <td class="px-6 py-4 text-xs font-bold text-gray-800">${c.present} / ${c.totalSessions}</td>
+                        <td class="px-6 py-4">
+                            <div class="flex items-center gap-2">
+                                <span class="font-black text-gray-900">${escapeHtml(pctText)}</span>
+                                <span class="px-2 py-0.5 rounded-full text-[10px] font-black uppercase ${standingClass}">${escapeHtml(c.standing)}</span>
+                            </div>
+                        </td>
+                    </tr>
+                `;
+            }).join('');
         }
 
         function renderStats(records) {

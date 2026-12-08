@@ -9,6 +9,7 @@ export interface IExam extends Document {
     type: ExamType;
     date: Date;
     maxMarks: number;
+    passingMarks?: number;
     weightage: number; // Percentage of final grade
     description?: string;
     createdAt: Date;

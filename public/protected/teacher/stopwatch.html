@@ -134,7 +134,7 @@
                 </div>
                 <div class="space-y-2">
                     <label class="block text-[10px] font-black text-gray-400 uppercase tracking-widest">Duration (HH:MM:SS)</label>
-                    <input type="text" id="editDuration" required pattern="[0-9]{2}:[0-9]{2}:[0-9]{2}" class="w-full p-3 bg-white border border-gray-200 rounded-xl text-sm font-mono font-bold text-gray-900 focus:ring-2 focus:ring-blue-500 outline-none shadow-sm text-center">
+                    <input type="text" id="editDuration" required pattern="[0-9]{2}:[0-5][0-9]:[0-5][0-9]" title="Use HH:MM:SS format (minutes and seconds 00-59)" class="w-full p-3 bg-white border border-gray-200 rounded-xl text-sm font-mono font-bold text-gray-900 focus:ring-2 focus:ring-blue-500 outline-none shadow-sm text-center">
                 </div>
                 <button type="submit" id="editSubmitBtn" class="w-full py-3 bg-blue-600 text-white rounded-xl font-black shadow-md hover:bg-blue-700 transition">
                     Save Changes
@@ -147,45 +147,79 @@
         import { showToast } from '/components/ui-components.js?v=1.6';
 
         // --- STOPWATCH STATE ---
-        let startTime;
+        const MAX_ACTIVITY_DURATION_MS = 24 * 60 * 60 * 1000;
+        const DURATION_REGEX = /^(\d{2}):([0-5]\d):([0-5]\d)$/;
+        let startTime = 0;
         let elapsedTime = 0;
-        let timerInterval;
+        let timerInterval = null;
+        let isRunning = false;
 
         const display = document.getElementById('display');
         const startBtn = document.getElementById('startBtn');
         const pauseBtn = document.getElementById('pauseBtn');
         const resetBtn = document.getElementById('resetBtn');
 
+        function escapeHtml(value) {
+            return String(value ?? '')
+                .replace(/&/g, '&amp;')
+                .replace(/</g, '&lt;')
+                .replace(/>/g, '&gt;')
+                .replace(/"/g, '&quot;')
+                .replace(/'/g, '&#39;');
+        }
+
+        function setSelectOptions(selectEl, placeholderText, items) {
+            selectEl.textContent = '';
+            const placeholder = document.createElement('option');
+            placeholder.value = '';
+            placeholder.textContent = placeholderText;
+            selectEl.appendChild(placeholder);
+            items.forEach(({ value, label }) => {
+                const opt = document.createElement('option');
+                opt.value = String(value ?? '');
+                opt.textContent = String(label ?? '');
+                selectEl.appendChild(opt);
+            });
+        }
+
         function timeToString(time) {
-            let diffInHrs = time / 3600000;
-            let hh = Math.floor(diffInHrs);
-            let diffInMin = (diffInHrs - hh) * 60;
-            let mm = Math.floor(diffInMin);
-            let diffInSec = (diffInMin - mm) * 60;
-            let ss = Math.floor(diffInSec);
+            const totalSec = Math.max(0, Math.floor(time / 1000));
+            const hh = Math.floor(totalSec / 3600);
+            const mm = Math.floor((totalSec % 3600) / 60);
+            const ss = totalSec % 60;
             return `${hh.toString().padStart(2, "0")}:${mm.toString().padStart(2, "0")}:${ss.toString().padStart(2, "0")}`;
         }
 
-        function printTime() {
-            elapsedTime = Date.now() - startTime;
-            display.textContent = timeToString(elapsedTime);
+        function snapshotElapsed() {
+            if (isRunning) {
+                elapsedTime = Math.max(0, Date.now() - startTime);
+                display.textContent = timeToString(elapsedTime);
+            }
+            return elapsedTime;
         }
 
         startBtn.addEventListener("click", () => {
+            if (isRunning) return;
+            isRunning = true;
             startTime = Date.now() - elapsedTime;
-            timerInterval = setInterval(printTime, 1000);
+            timerInterval = setInterval(snapshotElapsed, 250);
             startBtn.classList.add('hidden');
             pauseBtn.classList.remove('hidden');
         });
 
         pauseBtn.addEventListener("click", () => {
+            snapshotElapsed();
             clearInterval(timerInterval);
+            timerInterval = null;
+            isRunning = false;
             startBtn.classList.remove('hidden');
             pauseBtn.classList.add('hidden');
         });
 
         resetBtn.addEventListener("click", () => {
             clearInterval(timerInterval);
+            timerInterval = null;
+            isRunning = false;
             display.textContent = "00:00:00";
             elapsedTime = 0;
             startBtn.classList.remove('hidden');
@@ -251,10 +285,13 @@
 
         function updateTargetDropdown(type) {
             const options = type === 'class' ? state.classes : state.courses;
-            els.targetSelect.innerHTML = `<option value="">Select a ${type}...</option>` + 
-                options.map(o => `<option value="${o._id}">${type === 'class' ? o.name : o.title}</option>`).join('');
+            setSelectOptions(
+                els.targetSelect,
+                `Select a ${type}...`,
+                options.map(o => ({ value: o._id, label: type === 'class' ? o.name : o.title }))
+            );
             
-            els.studentSelect.innerHTML = '<option value="">Select Entity First...</option>';
+            setSelectOptions(els.studentSelect, 'Select Entity First...', []);
             els.studentSelect.disabled = true;
         }
 
@@ -264,50 +301,57 @@
             const targetType = document.querySelector('input[name="targetType"]:checked').value;
             
             if (!targetId) {
-                els.studentSelect.innerHTML = '<option value="">Select Entity First...</option>';
+                setSelectOptions(els.studentSelect, 'Select Entity First...', []);
                 els.studentSelect.disabled = true;
                 return;
             }
 
             els.studentSelect.disabled = false;
-            els.studentSelect.innerHTML = '<option value="">Loading students...</option>';
+            setSelectOptions(els.studentSelect, 'Loading students...', []);
 
             try {
-                // Determine API endpoint based on type to fetch enrolled students
-                let students = [];
-                if (targetType === 'class') {
-                    const entity = state.classes.find(c => c._id === targetId);
-                    students = entity?.students || []; 
-                    // Note: If students are object IDs instead of populated objects, 
-                    // we need the attendance data API to fetch full names.
-                    const res = await fetch(`/api/teacher/attendance?classId=${targetId}`);
-                    if (res.ok) {
-                        const data = await res.json();
-                        students = data.students || [];
-                    }
-                } else {
-                    const res = await fetch(`/api/teacher/attendance?courseId=${targetId}&batchId=${state.courses.find(c=>c._id===targetId)?.batches[0]?._id}`);
-                    if (res.ok) {
-                        const data = await res.json();
-                        students = data.students || [];
-                    }
+                // Request full class or course roster without batch restriction so all enrolled
+                // students (across zero, one, or multiple batches) are returned consistently.
+                const queryParam = targetType === 'class'
+                    ? `classId=${encodeURIComponent(targetId)}`
+                    : `courseId=${encodeURIComponent(targetId)}`;
+                const res = await fetch(`/api/teacher/attendance?${queryParam}`);
+                if (!res.ok) {
+                    const errData = await res.json().catch(() => ({}));
+                    throw new Error(errData.message || 'Failed to load students');
+                }
+                const data = await res.json();
+                const students = Array.isArray(data.students) ? data.students : [];
+
+                if (students.length === 0) {
+                    setSelectOptions(els.studentSelect, 'No students enrolled', []);
+                    return;
                 }
 
-                els.studentSelect.innerHTML = '<option value="">Choose Student...</option>' + 
-                    students.map(s => `<option value="${s._id}">${s.name}</option>`).join('');
+                setSelectOptions(
+                    els.studentSelect,
+                    'Choose Student...',
+                    students.map(s => ({ value: s._id, label: s.name || 'Unnamed Student' }))
+                );
             } catch (error) {
-                els.studentSelect.innerHTML = '<option value="">Error loading students</option>';
+                setSelectOptions(els.studentSelect, 'Error loading students', []);
+                showToast(error.message || 'Failed to load students', 'error');
             }
         });
 
         async function loadActivities() {
             try {
                 const res = await fetch('/api/teacher/activities');
-                if (res.ok) {
-                    state.activities = (await res.json()).activities || [];
-                    renderActivities();
-                }
-            } catch (err) { console.error(err); }
+                if (!res.ok) throw new Error('Failed to load recent activity logs');
+                const data = await res.json();
+                state.activities = Array.isArray(data.activities) ? data.activities : [];
+                renderActivities();
+            } catch (err) {
+                console.error('[Stopwatch] Failed to load activity logs:', err);
+                els.activitiesList.innerHTML = '<p class="py-6 text-center text-sm font-medium text-red-600">Activity logs could not be loaded. Refresh to try again.</p>';
+                els.emptyState.classList.add('hidden');
+                showToast('Failed to load activity logs', 'error');
+            }
         }
 
         function renderActivities() {
@@ -325,21 +369,21 @@
                             <i class="fa-solid fa-stopwatch"></i>
                         </div>
                         <div>
-                            <h4 class="font-bold text-gray-900">${act.activityName}</h4>
+                            <h4 class="font-bold text-gray-900">${escapeHtml(act.activityName)}</h4>
                             <div class="flex items-center gap-2 mt-1 text-[10px] font-black text-gray-400 uppercase tracking-widest">
-                                <span class="text-blue-500">${act.student?.name || 'Unknown Student'}</span>
+                                <span class="text-blue-500">${escapeHtml(act.student?.name || 'Unknown Student')}</span>
                                 <span>&bull;</span>
-                                <span>${act.targetName}</span>
+                                <span>${escapeHtml(act.targetName || '')}</span>
                             </div>
                         </div>
                     </div>
                     <div class="flex items-center gap-4">
-                        <span class="font-mono font-black text-lg text-gray-700">${act.duration}</span>
+                        <span class="font-mono font-black text-lg text-gray-700">${escapeHtml(act.duration)}</span>
                         <div class="flex items-center gap-2 border-l border-gray-200 pl-4">
-                            <button data-action="edit" data-id="${act._id}" class="w-8 h-8 rounded-full bg-white border border-gray-100 flex items-center justify-center text-gray-400 hover:text-blue-600 hover:border-blue-200 hover:shadow-sm transition-all" title="Edit">
+                            <button data-action="edit" data-id="${escapeHtml(act._id)}" class="w-8 h-8 rounded-full bg-white border border-gray-100 flex items-center justify-center text-gray-400 hover:text-blue-600 hover:border-blue-200 hover:shadow-sm transition-all" title="Edit">
                                 <i class="fa-solid fa-pen pointer-events-none text-xs"></i>
                             </button>
-                            <button data-action="delete" data-id="${act._id}" class="w-8 h-8 rounded-full bg-white border border-gray-100 flex items-center justify-center text-gray-400 hover:text-red-600 hover:border-red-200 hover:shadow-sm transition-all" title="Delete">
+                            <button data-action="delete" data-id="${escapeHtml(act._id)}" class="w-8 h-8 rounded-full bg-white border border-gray-100 flex items-center justify-center text-gray-400 hover:text-red-600 hover:border-red-200 hover:shadow-sm transition-all" title="Delete">
                                 <i class="fa-solid fa-trash pointer-events-none text-xs"></i>
                             </button>
                         </div>
@@ -360,10 +404,14 @@
                 const targetType = document.querySelector('input[name="targetType"]:checked').value;
                 const targetId = els.targetSelect.value;
                 const studentId = els.studentSelect.value;
-                const activityName = els.activityName.value;
+                const activityName = els.activityName.value.trim();
 
                 if (!targetId || !studentId) return showToast('Please select a target and student', 'error');
-                if (elapsedTime === 0) return showToast('Timer is at zero. Start the timer first.', 'error');
+                if (!activityName) return showToast('Please enter an activity name', 'error');
+
+                const capturedMs = snapshotElapsed();
+                if (capturedMs <= 0) return showToast('Timer is at zero. Start the timer first.', 'error');
+                if (capturedMs > MAX_ACTIVITY_DURATION_MS) return showToast('Duration cannot exceed 24 hours.', 'error');
 
                 els.saveBtn.disabled = true;
                 els.saveBtn.innerHTML = '<i class="fa-solid fa-spinner fa-spin"></i> Saving...';
@@ -374,8 +422,8 @@
                         targetId,
                         studentId,
                         activityName,
-                        duration: timeToString(elapsedTime),
-                        durationMs: elapsedTime
+                        duration: timeToString(capturedMs),
+                        durationMs: capturedMs
                     };
 
                     const res = await fetch('/api/teacher/activities', {
@@ -384,12 +432,13 @@
                         body: JSON.stringify(payload)
                     });
 
-                    if (!res.ok) throw new Error('Failed to save activity');
-                    const data = await res.json();
+                    const data = await res.json().catch(() => ({}));
+                    if (!res.ok) throw new Error(data.message || 'Failed to save activity');
                     
-                    // The backend doesn't populate targetName on creation, fetch it from local state
                     const savedRecord = data.activityTime;
-                    savedRecord.targetName = els.targetSelect.options[els.targetSelect.selectedIndex].text;
+                    if (!savedRecord.targetName) {
+                        savedRecord.targetName = els.targetSelect.options[els.targetSelect.selectedIndex]?.text || '';
+                    }
 
                     state.activities.unshift(savedRecord);
                     renderActivities();
@@ -416,13 +465,13 @@
                 if (action === 'delete') {
                     if (!confirm('Delete this record?')) return;
                     try {
-                        const res = await fetch(`/api/teacher/activities/${id}`, { method: 'DELETE' });
-                        if (res.ok) {
-                            state.activities = state.activities.filter(a => a._id !== id);
-                            renderActivities();
-                            showToast('Record deleted', 'success');
-                        }
-                    } catch (err) { showToast('Error deleting', 'error'); }
+                        const res = await fetch(`/api/teacher/activities/${encodeURIComponent(id)}`, { method: 'DELETE' });
+                        const data = await res.json().catch(() => ({}));
+                        if (!res.ok) throw new Error(data.message || 'Error deleting record');
+                        state.activities = state.activities.filter(a => a._id !== id);
+                        renderActivities();
+                        showToast('Record deleted', 'success');
+                    } catch (err) { showToast(err.message || 'Error deleting', 'error'); }
                 }
 
                 if (action === 'edit') {
@@ -451,31 +500,43 @@
             // Edit Form Submit
             els.editForm.addEventListener('submit', async (e) => {
                 e.preventDefault();
+                const trimmedName = els.editActivityName.value.trim();
+                const durationStr = els.editDuration.value.trim();
+
+                if (!trimmedName) return showToast('Activity name is required', 'error');
+                const match = DURATION_REGEX.exec(durationStr);
+                if (!match) return showToast('Duration must be HH:MM:SS (minutes & seconds 00-59)', 'error');
+
+                const existingAct = state.activities.find(a => a._id === state.editingId);
+                let durationMs = (parseInt(match[1], 10) * 3600000) + (parseInt(match[2], 10) * 60000) + (parseInt(match[3], 10) * 1000);
+                if (durationMs === 0 && existingAct && existingAct.duration === '00:00:00' && existingAct.durationMs > 0) {
+                    durationMs = existingAct.durationMs;
+                }
+                if (durationMs <= 0 || durationMs > MAX_ACTIVITY_DURATION_MS) {
+                    return showToast('Duration must be greater than 0 and at most 24 hours', 'error');
+                }
+
                 els.editSubmitBtn.disabled = true;
                 els.editSubmitBtn.innerHTML = '<i class="fa-solid fa-spinner fa-spin"></i> Saving...';
 
                 try {
-                    const durationStr = els.editDuration.value;
-                    const parts = durationStr.split(':');
-                    const durationMs = (parseInt(parts[0]) * 3600000) + (parseInt(parts[1]) * 60000) + (parseInt(parts[2]) * 1000);
-
                     const payload = {
-                        activityName: els.editActivityName.value,
+                        activityName: trimmedName,
                         duration: durationStr,
                         durationMs
                     };
 
-                    const res = await fetch(`/api/teacher/activities/${state.editingId}`, {
+                    const res = await fetch(`/api/teacher/activities/${encodeURIComponent(state.editingId)}`, {
                         method: 'PATCH',
                         headers: { 'Content-Type': 'application/json' },
                         body: JSON.stringify(payload)
                     });
 
-                    if (!res.ok) throw new Error('Update failed');
-                    const data = await res.json();
+                    const data = await res.json().catch(() => ({}));
+                    if (!res.ok) throw new Error(data.message || 'Update failed');
                     
                     const index = state.activities.findIndex(a => a._id === state.editingId);
-                    state.activities[index] = data.activityTime;
+                    if (index !== -1) state.activities[index] = data.activityTime;
                     
                     renderActivities();
                     showToast('Record updated', 'success');

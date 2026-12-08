@@ -436,6 +436,13 @@ describe('Student & Teacher Portal Audit Remediation (Isolated Mocked Unit Tests
             questions: [{ questionText: 'Q1', options: ['A', 'B'], correctAnswer: 0, points: 1 }],
         });
         mockCourseExists.mockResolvedValue({ _id: courseId });
+        mockCourseFindById.mockReturnValueOnce({
+            select: jest.fn<any>().mockResolvedValue({
+                _id: courseId,
+                enrolledStudents: [studentId],
+                batches: [],
+            }),
+        });
 
         const res = createMockRes();
         await studentCtrl.attemptQuiz(
