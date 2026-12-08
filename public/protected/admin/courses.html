@@ -133,6 +133,16 @@
                         <input type="number" name="monthlyFee" placeholder="e.g. 2000" value="0" min="0" required class="w-full px-4 py-2 border rounded-lg outline-none focus:ring-2 focus:ring-blue-500">
                     </div>
                 </div>
+                <div class="grid grid-cols-2 gap-4">
+                    <div>
+                        <label for="courseStartDate" class="block text-sm font-bold text-gray-700 mb-1 font-black uppercase tracking-tight text-[10px]">Start Date</label>
+                        <input id="courseStartDate" type="date" name="startDate" class="w-full px-4 py-2 border rounded-lg outline-none focus:ring-2 focus:ring-blue-500 text-sm">
+                    </div>
+                    <div>
+                        <label for="courseEndDate" class="block text-sm font-bold text-gray-700 mb-1 font-black uppercase tracking-tight text-[10px]">End Date</label>
+                        <input id="courseEndDate" type="date" name="endDate" class="w-full px-4 py-2 border rounded-lg outline-none focus:ring-2 focus:ring-blue-500 text-sm">
+                    </div>
+                </div>
                 <button type="submit" id="submitBtn" class="w-full bg-blue-600 text-white py-3.5 rounded-xl font-bold hover:bg-blue-700 transition mt-4 shadow-md active:scale-95">Save Course</button>
             </form>
         </div>
@@ -214,6 +224,55 @@
             });
         };
 
+        const toDateInputValue = (iso) => {
+            if (!iso) return '';
+            const d = new Date(iso);
+            if (Number.isNaN(d.getTime())) return '';
+            return d.toISOString().slice(0, 10);
+        };
+
+        const formatDateShort = (iso) => {
+            if (!iso) return '';
+            const d = new Date(iso);
+            if (Number.isNaN(d.getTime())) return '';
+            return d.toLocaleDateString('en-US', { year: 'numeric', month: 'short', day: 'numeric', timeZone: 'UTC' });
+        };
+
+        const getCourseScheduleBadge = (c) => {
+            const startKey = toDateInputValue(c.startDate);
+            const endKey = toDateInputValue(c.endDate);
+            if (!startKey && !endKey) {
+                return '<div class="mb-4 text-[11px] text-gray-400 italic flex items-center gap-1.5"><i class="fa-regular fa-calendar"></i> No start/end dates set</div>';
+            }
+            const todayKey = new Date().toISOString().slice(0, 10);
+            let badgeClass = 'bg-emerald-50 text-emerald-700 border-emerald-200';
+            let statusText = 'Active';
+            if (startKey && todayKey < startKey) {
+                badgeClass = 'bg-amber-50 text-amber-800 border-amber-200';
+                statusText = 'Not Started';
+            } else if (endKey && todayKey > endKey) {
+                badgeClass = 'bg-red-50 text-red-700 border-red-200';
+                statusText = 'Ended';
+            }
+            const range = startKey && endKey
+                ? `${formatDateShort(startKey)} – ${formatDateShort(endKey)}`
+                : startKey
+                    ? `Starts ${formatDateShort(startKey)}`
+                    : `Ends ${formatDateShort(endKey)}`;
+            return `
+                <div class="mb-4 flex flex-wrap items-center justify-between gap-2 px-3 py-2 rounded-xl border text-[11px] font-bold ${badgeClass}">
+                    <span class="uppercase tracking-wider">${escapeHtml(statusText)}</span>
+                    <span class="font-semibold"><i class="fa-regular fa-calendar mr-1"></i>${escapeHtml(range)}</span>
+                </div>
+            `;
+        };
+
+        const courseStartInput = document.getElementById('courseStartDate');
+        const courseEndInput = document.getElementById('courseEndDate');
+        courseStartInput?.addEventListener('change', () => {
+            if (courseEndInput) courseEndInput.min = courseStartInput.value || '';
+        });
+
         const openModal = (isEdit = false, course = null) => {
             const title = document.getElementById('modalTitle');
             const header = document.getElementById('modalHeader');
@@ -221,6 +280,7 @@
 
             courseForm.reset();
             courseForm.elements.id.value = '';
+            if (courseEndInput) courseEndInput.min = '';
 
             if (isEdit && course) {
                 title.textContent = 'Edit Course';
@@ -236,6 +296,10 @@
                 courseForm.elements.teacher.value = course.teacher?._id || course.teacher || '';
                 courseForm.elements.enrollmentFee.value = course.enrollmentFee || 0;
                 courseForm.elements.monthlyFee.value = course.monthlyFee || 0;
+                const startVal = toDateInputValue(course.startDate);
+                courseForm.elements.startDate.value = startVal;
+                courseForm.elements.endDate.value = toDateInputValue(course.endDate);
+                if (courseEndInput) courseEndInput.min = startVal;
             } else {
                 title.textContent = 'Register New Course';
                 header.classList.replace('bg-indigo-600', 'bg-blue-600');
@@ -294,6 +358,7 @@
                     <h3 class="text-xl font-bold text-gray-900 mb-2 truncate" title="${safeTitle}">
                         ${safeTitle}
                     </h3>
+                    ${getCourseScheduleBadge(c)}
                     <div class="flex justify-between items-end mb-6">
                         <p class="text-sm text-gray-500">
                             Teacher: <span class="text-blue-600 font-bold">${escapeHtml(c.teacher?.name || 'Unassigned')}</span>
@@ -559,6 +624,19 @@
             data.credits = Number(data.credits);
             data.enrollmentFee = Number(data.enrollmentFee);
             data.monthlyFee = Number(data.monthlyFee);
+
+            if (data.startDate && data.endDate && data.endDate < data.startDate) {
+                showToast('Course end date cannot be earlier than start date', 'error');
+                return;
+            }
+            if (!data.startDate) {
+                if (id) data.startDate = null;
+                else delete data.startDate;
+            }
+            if (!data.endDate) {
+                if (id) data.endDate = null;
+                else delete data.endDate;
+            }
 
             const url = id ? `/api/admin/courses/${id}` : '/api/admin/courses';
             const method = id ? 'PATCH' : 'POST';

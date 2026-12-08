@@ -16,6 +16,7 @@ import { mailService, getPortalBaseUrl } from '../services/mail.service.js';
 import { emailTemplates } from '../services/emailTemplates.js';
 import { canDirectMessage, validateAttachments } from '../services/messaging.service.js';
 import { sanityService } from '../services/sanity.service.js';
+import { evaluateCourseSchedule } from '../services/courseSchedule.service.js';
 import mongoose from 'mongoose';
 import chalk from 'chalk';
 
@@ -812,7 +813,7 @@ export const getMyRoadmaps = async (req: any, res: Response) => {
                 { 'batches.students': studentId }
             ]
         })
-            .select('title code outline curriculumSections batches teacher updatedAt')
+            .select('title code outline curriculumSections batches teacher updatedAt startDate endDate')
             .populate('teacher', 'name');
 
         const myCourses = (rawCourses || []).map((course: any) => {
@@ -820,10 +821,14 @@ export const getMyRoadmaps = async (req: any, res: Response) => {
             const matchedBatch = (obj.batches || []).find((b: any) =>
                 Array.isArray(b.students) && b.students.some((sid: any) => String(sid) === studentId)
             );
+            const schedule = evaluateCourseSchedule(obj);
             delete obj.batches;
             return {
                 ...obj,
                 enrolledBatchName: matchedBatch?.name || null,
+                courseScheduleStatus: schedule.status,
+                startDate: schedule.startDate,
+                endDate: schedule.endDate,
             };
         });
 

@@ -23,6 +23,7 @@ import { ActivityTime } from '../schemas/models/activityTime.model.js';
 import { ChatGroup } from '../schemas/models/chatGroup.model.js';
 import { RoleChangeLog } from '../schemas/models/roleChangeLog.model.js';
 import { Notification } from '../schemas/models/notification.model.js';
+import { parseCourseScheduleDates } from '../services/courseSchedule.service.js';
 import chalk from 'chalk';
 
 const VALID_ATTENDANCE_STATUSES = new Set(['present', 'absent', 'late', 'excused']);
@@ -1128,23 +1129,41 @@ export const crudCourses = {
         res.status(200).json({ courses });
     },
     create: async (req: Request, res: Response) => {
-        const course = await Course.create(req.body);
-        if (course.teacher) {
-            try {
-                const baseUrl = getRequestBaseUrl(req);
-                await NotificationService.send({
-                    recipient: course.teacher as any,
-                    type: 'ACADEMIC',
-                    title: 'Assigned as Course Instructor',
-                    content: `You have been assigned to teach the course "${course.title}".`,
-                    data: { title: course.title, course: course.title, baseUrl },
-                    priority: 'high',
-                });
-            } catch (err) {
-                console.error('[Admin] Course teacher notification error:', err);
+        try {
+            const parsedDates = parseCourseScheduleDates(req.body?.startDate, req.body?.endDate);
+            if (!parsedDates.ok) {
+                return res.status(400).json({ message: parsedDates.message });
             }
+
+            const createPayload: Record<string, unknown> = { ...(req.body || {}) };
+            if (parsedDates.startDate instanceof Date) createPayload.startDate = parsedDates.startDate;
+            else delete createPayload.startDate;
+            if (parsedDates.endDate instanceof Date) createPayload.endDate = parsedDates.endDate;
+            else delete createPayload.endDate;
+
+            const course = await Course.create(createPayload);
+            if (course.teacher) {
+                try {
+                    const baseUrl = getRequestBaseUrl(req);
+                    await NotificationService.send({
+                        recipient: course.teacher as any,
+                        type: 'ACADEMIC',
+                        title: 'Assigned as Course Instructor',
+                        content: `You have been assigned to teach the course "${course.title}".`,
+                        data: { title: course.title, course: course.title, baseUrl },
+                        priority: 'high',
+                    });
+                } catch (err) {
+                    console.error('[Admin] Course teacher notification error:', err);
+                }
+            }
+            res.status(201).json({ message: 'Course created', course });
+        } catch (error: any) {
+            if (error?.code === 11000) {
+                return res.status(409).json({ message: 'A course with this code already exists' });
+            }
+            res.status(500).json({ message: 'Internal server error' });
         }
-        res.status(201).json({ message: 'Course created', course });
     },
     update: async (req: Request, res: Response) => {
         try {
@@ -1152,7 +1171,7 @@ export const crudCourses = {
             if (!mongoose.Types.ObjectId.isValid(String(id))) {
                 return res.status(400).json({ message: 'Invalid course ID' });
             }
-            const oldCourse = await Course.findById(id).select('teacher title');
+            const oldCourse = await Course.findById(id).select('teacher title startDate endDate');
             if (!oldCourse) return res.status(404).json({ message: 'Course not found' });
 
             const allowedFields = [
@@ -1160,6 +1179,8 @@ export const crudCourses = {
                 'teacher', 'enrollmentFee', 'monthlyFee', 'enrolledStudents', 'batches',
             ] as const;
             const updatePayload: Record<string, unknown> = {};
+            const unsetPayload: Record<string, ''> = {};
+
             for (const field of allowedFields) {
                 if (Object.prototype.hasOwnProperty.call(req.body || {}, field)) {
                     updatePayload[field] = req.body[field];
@@ -1175,7 +1196,28 @@ export const crudCourses = {
                 }
             }
 
-            const updated = await Course.findByIdAndUpdate(id, { $set: updatePayload }, { new: true, runValidators: true });
+            const hasStartField = Object.prototype.hasOwnProperty.call(req.body || {}, 'startDate');
+            const hasEndField = Object.prototype.hasOwnProperty.call(req.body || {}, 'endDate');
+            if (hasStartField || hasEndField) {
+                const parsedDates = parseCourseScheduleDates(
+                    hasStartField ? req.body.startDate : undefined,
+                    hasEndField ? req.body.endDate : undefined,
+                    { startDate: oldCourse.startDate, endDate: oldCourse.endDate }
+                );
+                if (!parsedDates.ok) {
+                    return res.status(400).json({ message: parsedDates.message });
+                }
+                if (parsedDates.startDate instanceof Date) updatePayload.startDate = parsedDates.startDate;
+                else if (parsedDates.startDate === null) unsetPayload.startDate = '';
+                if (parsedDates.endDate instanceof Date) updatePayload.endDate = parsedDates.endDate;
+                else if (parsedDates.endDate === null) unsetPayload.endDate = '';
+            }
+
+            const mongoUpdate: Record<string, unknown> = {};
+            if (Object.keys(updatePayload).length > 0) mongoUpdate.$set = updatePayload;
+            if (Object.keys(unsetPayload).length > 0) mongoUpdate.$unset = unsetPayload;
+
+            const updated = await Course.findByIdAndUpdate(id, mongoUpdate, { new: true, runValidators: true });
             if (!updated) return res.status(404).json({ message: 'Course not found' });
 
             if (updated.teacher && String(oldCourse.teacher || '') !== String(updated.teacher)) {

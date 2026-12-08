@@ -54,6 +54,9 @@
             </div>
         </div>
 
+        <!-- Course Schedule / Attendance Lock Banner -->
+        <div id="courseScheduleAlert" class="hidden mb-6 p-4 rounded-xl border text-sm font-semibold flex items-start gap-3 shadow-sm"></div>
+
         <!-- Attendance Summary -->
         <div id="attendanceSummary" class="hidden grid grid-cols-1 md:grid-cols-4 gap-6 mb-8">
             <ui-card id="totalStudentsCard" title="Class Size" value="..." color="blue"></ui-card>
@@ -100,11 +103,90 @@
         const attendanceDate = document.getElementById('attendanceDate');
         const studentTableBody = document.getElementById('studentTableBody');
         const saveAttendanceBtn = document.getElementById('saveAttendanceBtn');
+        const courseScheduleAlert = document.getElementById('courseScheduleAlert');
 
         // State
         let activeMode = 'class'; // 'class' or 'batch'
         let allCourses = [];
         let currentUser = null;
+        let currentAttendanceLocked = false;
+        let currentLockMessage = '';
+
+        function formatScheduleDate(iso) {
+            if (!iso) return '';
+            const d = new Date(String(iso).length === 10 ? `${iso}T00:00:00.000Z` : iso);
+            if (Number.isNaN(d.getTime())) return '';
+            return d.toLocaleDateString('en-US', { year: 'numeric', month: 'short', day: 'numeric', timeZone: 'UTC' });
+        }
+
+        function setCourseScheduleAlert(lockInfo) {
+            if (!courseScheduleAlert) return;
+            if (!lockInfo || activeMode !== 'batch') {
+                currentAttendanceLocked = false;
+                currentLockMessage = '';
+                courseScheduleAlert.classList.add('hidden');
+                courseScheduleAlert.innerHTML = '';
+                return;
+            }
+
+            const startLbl = formatScheduleDate(lockInfo.startDate);
+            const endLbl = formatScheduleDate(lockInfo.endDate);
+            const range = startLbl && endLbl ? `${startLbl} to ${endLbl}` : (startLbl || endLbl);
+
+            if (!lockInfo.allowed) {
+                currentAttendanceLocked = true;
+                currentLockMessage = lockInfo.message || 'Attendance marking is disabled for this course.';
+                const isEnded = lockInfo.status === 'ended' || lockInfo.code === 'COURSE_ENDED';
+                courseScheduleAlert.className = `mb-6 p-4 rounded-xl border text-sm flex items-start gap-3 shadow-sm ${
+                    isEnded
+                        ? 'bg-red-50 border-red-200 text-red-900'
+                        : 'bg-amber-50 border-amber-200 text-amber-900'
+                }`;
+                courseScheduleAlert.innerHTML = `
+                    <i class="fa-solid ${isEnded ? 'fa-ban text-red-600' : 'fa-clock text-amber-600'} text-lg mt-0.5 shrink-0"></i>
+                    <div>
+                        <p class="font-black uppercase tracking-wider text-xs">${isEnded ? 'Attendance Locked — Course Ended' : 'Attendance Locked — Course Not Started / Out of Schedule'}</p>
+                        <p class="mt-1 font-medium">${escapeHtml(currentLockMessage)}</p>
+                        ${range ? `<p class="mt-1 text-xs opacity-80"><i class="fa-regular fa-calendar mr-1"></i>Course Schedule: ${escapeHtml(range)}</p>` : ''}
+                    </div>
+                `;
+                courseScheduleAlert.classList.remove('hidden');
+            } else {
+                currentAttendanceLocked = false;
+                currentLockMessage = '';
+                if (range) {
+                    courseScheduleAlert.className = 'mb-6 px-4 py-3 rounded-xl border bg-emerald-50 border-emerald-200 text-emerald-900 text-xs font-bold flex items-center gap-2';
+                    courseScheduleAlert.innerHTML = `<i class="fa-regular fa-calendar-check text-emerald-600"></i><span>Active Course Schedule: ${escapeHtml(range)}</span>`;
+                    courseScheduleAlert.classList.remove('hidden');
+                } else {
+                    courseScheduleAlert.classList.add('hidden');
+                }
+            }
+        }
+
+        function evaluateCourseLockClient(course, dateStr) {
+            if (!course) return null;
+            const startKey = course.startDate ? new Date(course.startDate).toISOString().slice(0, 10) : null;
+            const endKey = course.endDate ? new Date(course.endDate).toISOString().slice(0, 10) : null;
+            const todayKey = new Date().toISOString().slice(0, 10);
+            if (!startKey && !endKey) return { allowed: true, status: 'unscheduled', startDate: null, endDate: null, message: null };
+            const startLbl = formatScheduleDate(startKey);
+            const endLbl = formatScheduleDate(endKey);
+            const range = startLbl && endLbl ? `${startLbl} to ${endLbl}` : (startLbl || endLbl);
+            if (startKey && todayKey < startKey) {
+                return { allowed: false, code: 'COURSE_NOT_STARTED', status: 'not_started', startDate: startKey, endDate: endKey, message: `Course has not started yet. Estimated schedule: ${range}.` };
+            }
+            if (endKey && todayKey > endKey) {
+                return { allowed: false, code: 'COURSE_ENDED', status: 'ended', startDate: startKey, endDate: endKey, message: `Course ended on ${endLbl}. Attendance can no longer be marked.` };
+            }
+            if (dateStr && startKey && dateStr < startKey) {
+                return { allowed: false, code: 'DATE_OUT_OF_RANGE', status: 'active', startDate: startKey, endDate: endKey, message: `Attendance date cannot be earlier than the course start date (${startLbl}).` };
+            }
+            if (dateStr && endKey && dateStr > endKey) {
+                return { allowed: false, code: 'DATE_OUT_OF_RANGE', status: 'active', startDate: startKey, endDate: endKey, message: `Attendance date cannot be later than the course end date (${endLbl}).` };
+            }
+            return { allowed: true, status: 'active', startDate: startKey, endDate: endKey, message: null };
+        }
 
         function escapeHtml(val) {
             return String(val ?? '')
@@ -141,6 +223,7 @@
             // Reset Table
             studentTableBody.innerHTML = `<tr><td colspan="3" class="px-6 py-10 text-center text-gray-400 italic">Please select a ${mode === 'class' ? 'class' : 'batch'} to load students.</td></tr>`;
             saveAttendanceBtn.classList.add('hidden');
+            setCourseScheduleAlert(null);
         }
 
         modeClassBtn.onclick = () => setMode('class');
@@ -191,10 +274,12 @@
             if (!courseId) {
                 batchSelect.innerHTML = '<option value="">Select Batch</option>';
                 batchSelect.disabled = true;
+                setCourseScheduleAlert(null);
                 return;
             }
 
             const course = allCourses.find(c => String(c._id) === String(courseId));
+            setCourseScheduleAlert(evaluateCourseLockClient(course, attendanceDate.value));
 
             if (course && Array.isArray(course.batches) && course.batches.length > 0) {
                 batchSelect.innerHTML = '<option value="">Select Batch</option>' + 
@@ -234,7 +319,8 @@
                 ]);
 
                 if (attendanceRes.ok) {
-                    const { students, records } = await attendanceRes.json();
+                    const { students, records, attendanceLock } = await attendanceRes.json();
+                    setCourseScheduleAlert(activeMode === 'batch' ? attendanceLock : null);
                     
                     // Stats processing
                     if (statsRes.ok) {
@@ -244,8 +330,16 @@
                     } else {
                         renderStudents(students, records);
                     }
-                    
-                    saveAttendanceBtn.classList.remove('hidden');
+
+                    if (students && students.length > 0) {
+                        saveAttendanceBtn.classList.remove('hidden');
+                        saveAttendanceBtn.disabled = currentAttendanceLocked;
+                        saveAttendanceBtn.title = currentAttendanceLocked ? currentLockMessage : '';
+                        saveAttendanceBtn.className = currentAttendanceLocked
+                            ? 'bg-gray-300 text-gray-500 px-8 py-3 rounded-lg font-bold cursor-not-allowed shadow-none'
+                            : 'bg-blue-600 text-white px-8 py-3 rounded-lg font-bold hover:bg-blue-700 transition shadow-lg';
+                        saveAttendanceBtn.textContent = currentAttendanceLocked ? 'Attendance Locked' : 'Save Attendance';
+                    }
                 } else {
                     const err = await attendanceRes.json().catch(() => ({}));
                     showToast(err.message || 'Failed to load students', 'error');
@@ -309,7 +403,7 @@
                             </div>
                         </td>
                         <td class="px-6 py-4 flex items-center gap-4">
-                            <select class="status-select bg-white border border-gray-200 rounded-lg px-3 py-1.5 text-sm font-bold focus:outline-none focus:ring-2 focus:ring-blue-500 cursor-pointer">
+                            <select ${currentAttendanceLocked ? 'disabled' : ''} class="status-select border border-gray-200 rounded-lg px-3 py-1.5 text-sm font-bold focus:outline-none focus:ring-2 focus:ring-blue-500 ${currentAttendanceLocked ? 'bg-gray-100 text-gray-400 cursor-not-allowed' : 'bg-white cursor-pointer'}">
                                 <option value="present" ${status === 'present' ? 'selected' : ''}>Present</option>
                                 <option value="absent" ${status === 'absent' ? 'selected' : ''} class="text-red-600">Absent</option>
                                 <option value="late" ${status === 'late' ? 'selected' : ''} class="text-orange-600">Late</option>
@@ -327,6 +421,10 @@
         }
 
         async function saveAttendance() {
+            if (currentAttendanceLocked) {
+                showToast(currentLockMessage || 'Attendance is locked for this course schedule', 'error');
+                return;
+            }
             const classId = classSelect.value;
             const courseId = courseSelect.value;
             const batchId = batchSelect.value;
@@ -362,8 +460,8 @@
             } catch (err) {
                 showToast('An error occurred', 'error');
             } finally {
-                saveAttendanceBtn.disabled = false;
-                saveAttendanceBtn.innerHTML = 'Save Attendance';
+                saveAttendanceBtn.disabled = currentAttendanceLocked;
+                saveAttendanceBtn.textContent = currentAttendanceLocked ? 'Attendance Locked' : 'Save Attendance';
             }
         }
 
@@ -372,7 +470,13 @@
          */
         classSelect.addEventListener('change', loadStudents);
         batchSelect.addEventListener('change', loadStudents);
-        attendanceDate.addEventListener('change', loadStudents);
+        attendanceDate.addEventListener('change', () => {
+            if (activeMode === 'batch' && courseSelect.value && !batchSelect.value) {
+                const course = allCourses.find(c => String(c._id) === String(courseSelect.value));
+                setCourseScheduleAlert(evaluateCourseLockClient(course, attendanceDate.value));
+            }
+            loadStudents();
+        });
         saveAttendanceBtn.addEventListener('click', saveAttendance);
 
         // Real-time synchronization for multiple clients

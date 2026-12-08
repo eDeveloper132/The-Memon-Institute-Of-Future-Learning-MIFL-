@@ -47,6 +47,8 @@ const courseSchema = new Schema<ICourse>(
         curriculumLocked: { type: Boolean, default: false },
         enrollmentFee: { type: Number, default: 0 },
         monthlyFee: { type: Number, default: 0 },
+        startDate: { type: Date },
+        endDate: { type: Date },
     },
     { timestamps: true }
 );

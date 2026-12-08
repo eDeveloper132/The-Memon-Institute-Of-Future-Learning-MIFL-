@@ -24,6 +24,7 @@ const mockClassExists = jest.fn<any>();
 
 const mockCourseFindById = jest.fn<any>();
 const mockCourseFind = jest.fn<any>();
+const mockCourseCreate = jest.fn<any>();
 const mockCourseFindByIdAndUpdate = jest.fn<any>();
 const mockCourseFindByIdAndDelete = jest.fn<any>();
 const mockCourseUpdateMany = jest.fn<any>();
@@ -112,6 +113,7 @@ jest.unstable_mockModule('../schemas/models/course.model.js', () => ({
     Course: {
         findById: mockCourseFindById,
         find: mockCourseFind,
+        create: mockCourseCreate,
         findByIdAndUpdate: mockCourseFindByIdAndUpdate,
         findByIdAndDelete: mockCourseFindByIdAndDelete,
         updateMany: mockCourseUpdateMany,
@@ -1585,6 +1587,57 @@ describe('Admin Portal Audit Remediations (Isolated Mocked Unit Tests)', () => {
                 (globalThis as any).HTMLElement = prevGlobals.HTMLElement;
                 (globalThis as any).customElements = prevGlobals.customElements;
             }
+        });
+
+        it('validates course startDate and endDate on crudCourses.create and crudCourses.update', async () => {
+            const courseId = new mongoose.Types.ObjectId().toString();
+            const teacherId = new mongoose.Types.ObjectId();
+
+            // 1. Create rejects endDate earlier than startDate -> 400
+            const resBadCreate = makeRes();
+            await crudCourses.create({
+                body: { title: 'Physics', code: 'PHY101', startDate: '2026-12-20', endDate: '2026-12-10' },
+            } as any, resBadCreate);
+            expect(resBadCreate.statusCode).toBe(400);
+            expect(mockCourseCreate).not.toHaveBeenCalled();
+
+            // 2. Create persists valid startDate and endDate -> 201
+            mockCourseCreate.mockResolvedValueOnce({
+                _id: courseId,
+                title: 'Physics',
+                code: 'PHY101',
+                teacher: teacherId,
+                startDate: new Date('2026-12-15T00:00:00.000Z'),
+                endDate: new Date('2027-01-15T00:00:00.000Z'),
+            });
+            const resGoodCreate = makeRes();
+            await crudCourses.create({
+                body: { title: 'Physics', code: 'PHY101', teacher: teacherId, startDate: '2026-12-15', endDate: '2027-01-15' },
+                headers: {},
+                protocol: 'https',
+                get: () => 'mifl.example.com',
+            } as any, resGoodCreate);
+            expect(resGoodCreate.statusCode).toBe(201);
+            expect(mockCourseCreate).toHaveBeenCalledWith(expect.objectContaining({
+                startDate: new Date('2026-12-15T00:00:00.000Z'),
+                endDate: new Date('2027-01-15T00:00:00.000Z'),
+            }));
+
+            // 3. Update rejects endDate earlier than existing startDate -> 400
+            mockCourseFindById.mockReturnValueOnce(makeChain({
+                _id: courseId,
+                title: 'Physics',
+                teacher: teacherId,
+                startDate: new Date('2026-12-15T00:00:00.000Z'),
+                endDate: new Date('2027-01-15T00:00:00.000Z'),
+            }));
+            const resBadUpdate = makeRes();
+            await crudCourses.update({
+                params: { id: courseId },
+                body: { endDate: '2026-12-01' },
+            } as any, resBadUpdate);
+            expect(resBadUpdate.statusCode).toBe(400);
+            expect(mockCourseFindByIdAndUpdate).not.toHaveBeenCalled();
         });
     });
 });

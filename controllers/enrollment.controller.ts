@@ -7,6 +7,7 @@ import { EnrollmentRequest } from '../schemas/models/enrollmentRequest.model.js'
 import { NotificationService } from '../services/notification.service.js';
 import { mailService, getPortalBaseUrl } from '../services/mail.service.js';
 import { emailTemplates } from '../services/emailTemplates.js';
+import { evaluateCourseSchedule } from '../services/courseSchedule.service.js';
 import chalk from 'chalk';
 
 function getUniqueClassStudentIds(cls: any): Set<string> {
@@ -35,7 +36,7 @@ export const getAvailableOpportunities = async (req: any, res: Response) => {
         
         const [classes, courses, requests] = await Promise.all([
             Class.find().select('name gradeLevel section enrollmentFee capacity classTeacher students batches').populate('classTeacher', 'name'),
-            Course.find().select('title code department enrollmentFee teacher enrolledStudents batches').populate('teacher', 'name'),
+            Course.find().select('title code department enrollmentFee teacher enrolledStudents batches startDate endDate').populate('teacher', 'name'),
             EnrollmentRequest.find({ student: studentId, status: 'pending' })
         ]);
 
@@ -79,6 +80,7 @@ export const getAvailableOpportunities = async (req: any, res: Response) => {
             }
 
             const baseObj = item.toObject();
+            const schedule = type === 'Course' ? evaluateCourseSchedule(item) : null;
             return {
                 ...baseObj,
                 enrolledCount,
@@ -86,6 +88,13 @@ export const getAvailableOpportunities = async (req: any, res: Response) => {
                 availableBatches,
                 enrolledBatchId,
                 enrolledBatchName,
+                ...(schedule
+                    ? {
+                        courseScheduleStatus: schedule.status,
+                        startDate: schedule.startDate,
+                        endDate: schedule.endDate,
+                    }
+                    : {}),
                 requestedBatchId: request?.batchId ? String(request.batchId) : null,
                 requestedBatchName: request?.batchName || null,
                 requestId: request?._id || null,

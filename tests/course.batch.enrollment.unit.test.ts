@@ -18,6 +18,8 @@ const mockEnrollmentFind = jest.fn<any>();
 const mockEnrollmentFindById = jest.fn<any>();
 const mockEnrollmentFindOneAndUpdate = jest.fn<any>();
 const mockEnrollmentFindByIdAndUpdate = jest.fn<any>();
+const mockAttendanceBulkWrite = jest.fn<any>();
+const mockUserFind = jest.fn<any>();
 
 const mockNotifySend = jest.fn<any>().mockResolvedValue({ notified: true, emailed: false });
 const mockNotifyAdmins = jest.fn<any>().mockResolvedValue(undefined);
@@ -26,7 +28,7 @@ const mockSendMail = jest.fn<any>().mockResolvedValue(true);
 jest.unstable_mockModule('../schemas/models/user.model.js', () => ({
     User: {
         findById: mockUserFindById,
-        find: jest.fn<any>(),
+        find: mockUserFind,
         findOneAndUpdate: jest.fn<any>(),
         updateMany: jest.fn<any>(),
     },
@@ -66,11 +68,21 @@ jest.unstable_mockModule('../schemas/models/enrollmentRequest.model.js', () => (
     },
 }));
 
+jest.unstable_mockModule('../schemas/models/attendance.model.js', () => ({
+    Attendance: {
+        find: jest.fn<any>(),
+        bulkWrite: mockAttendanceBulkWrite,
+        findOneAndUpdate: jest.fn<any>(),
+        exists: jest.fn<any>(),
+    },
+}));
+
 jest.unstable_mockModule('../services/notification.service.js', () => ({
     NotificationService: {
         send: mockNotifySend,
         sendToMany: jest.fn<any>().mockResolvedValue({ notifiedCount: 0, emailedCount: 0 }),
         notifyAdmins: mockNotifyAdmins,
+        broadcast: jest.fn<any>().mockResolvedValue(undefined),
     },
 }));
 
@@ -88,6 +100,12 @@ jest.unstable_mockModule('../services/emailTemplates.js', () => ({
 const { getAvailableOpportunities, applyForEnrollment } = await import('../controllers/enrollment.controller.js');
 const { processEnrollmentRequest } = await import('../controllers/admin.controller.js');
 const { getMyRoadmaps } = await import('../controllers/student.controller.js');
+const { markAttendance } = await import('../controllers/teacher.controller.js');
+const {
+    parseCourseScheduleDates,
+    evaluateCourseSchedule,
+    isAttendanceDateAllowedForCourse,
+} = await import('../services/courseSchedule.service.js');
 
 function makeRes() {
     const res: any = {
@@ -507,5 +525,178 @@ describe('Student Portal Course Batch Selection (Isolated Mocked Unit Tests)', (
             ],
         });
         expect(res.body.myClass.batches).toBeUndefined();
+    });
+
+    it('validates course start/end date ranges and evaluates attendance schedule windows', () => {
+        // Invalid range: endDate earlier than startDate
+        const invalidRange = parseCourseScheduleDates('2026-12-20', '2026-12-10');
+        expect(invalidRange.ok).toBe(false);
+
+        // Valid range
+        const validRange = parseCourseScheduleDates('2026-12-10', '2026-12-30');
+        expect(validRange.ok).toBe(true);
+
+        const courseDates = { startDate: '2026-12-10', endDate: '2026-12-30' };
+
+        // Before startDate -> not_started, attendance blocked even if teacher picks startDate
+        expect(evaluateCourseSchedule(courseDates, '2026-12-08')).toMatchObject({
+            status: 'not_started',
+            canMarkAttendance: false,
+            startDate: '2026-12-10',
+            endDate: '2026-12-30',
+        });
+        expect(isAttendanceDateAllowedForCourse(courseDates, '2026-12-10', '2026-12-08')).toMatchObject({
+            allowed: false,
+            code: 'COURSE_NOT_STARTED',
+        });
+
+        // On startDate and on endDate -> active, attendance allowed
+        expect(isAttendanceDateAllowedForCourse(courseDates, '2026-12-10', '2026-12-10')).toMatchObject({
+            allowed: true,
+            status: 'active',
+        });
+        expect(isAttendanceDateAllowedForCourse(courseDates, '2026-12-30', '2026-12-30')).toMatchObject({
+            allowed: true,
+            status: 'active',
+        });
+
+        // Active course but selected attendance date is before startDate -> blocked
+        expect(isAttendanceDateAllowedForCourse(courseDates, '2026-12-09', '2026-12-15')).toMatchObject({
+            allowed: false,
+            code: 'DATE_OUT_OF_RANGE',
+        });
+
+        // Active course but selected attendance date is after endDate -> blocked
+        expect(isAttendanceDateAllowedForCourse(courseDates, '2026-12-31', '2026-12-15')).toMatchObject({
+            allowed: false,
+            code: 'DATE_OUT_OF_RANGE',
+        });
+
+        // After endDate -> ended, attendance blocked
+        expect(isAttendanceDateAllowedForCourse(courseDates, '2026-12-25', '2026-12-31')).toMatchObject({
+            allowed: false,
+            code: 'COURSE_ENDED',
+        });
+
+        // Legacy course without dates -> unscheduled, attendance allowed
+        expect(isAttendanceDateAllowedForCourse({}, '2026-12-08', '2026-12-08')).toMatchObject({
+            allowed: true,
+            status: 'unscheduled',
+        });
+    });
+
+    it('blocks teacher markAttendance before course startDate and after course endDate, and allows during active window', async () => {
+        const teacherId = new mongoose.Types.ObjectId().toString();
+        const studentId = new mongoose.Types.ObjectId();
+        const courseId = new mongoose.Types.ObjectId().toString();
+        const batchId = new mongoose.Types.ObjectId();
+
+        const today = new Date();
+        const futureStart = new Date(today.getTime() + 5 * 24 * 60 * 60 * 1000);
+        const futureEnd = new Date(today.getTime() + 30 * 24 * 60 * 60 * 1000);
+        const pastStart = new Date(today.getTime() - 30 * 24 * 60 * 60 * 1000);
+        const pastEnd = new Date(today.getTime() - 2 * 24 * 60 * 60 * 1000);
+        const todayStr = today.toISOString().slice(0, 10);
+
+        // 1. Course not started yet -> 400 COURSE_NOT_STARTED
+        mockCourseFindById.mockReturnValueOnce(makeChain({
+            _id: courseId,
+            title: 'Upcoming Course',
+            teacher: teacherId,
+            startDate: futureStart,
+            endDate: futureEnd,
+            enrolledStudents: [studentId],
+            batches: [{ _id: batchId, name: 'Batch 1', students: [studentId] }],
+        }));
+        const resNotStarted = makeRes();
+        await markAttendance({
+            user: { id: teacherId, role: 'teacher' },
+            body: {
+                courseId,
+                batchId: String(batchId),
+                date: todayStr,
+                attendanceData: [{ studentId: String(studentId), status: 'present' }],
+            },
+        } as any, resNotStarted);
+        expect(resNotStarted.statusCode).toBe(400);
+        expect(resNotStarted.body.code).toBe('COURSE_NOT_STARTED');
+        expect(mockAttendanceBulkWrite).not.toHaveBeenCalled();
+
+        // 2. Course already ended -> 400 COURSE_ENDED
+        mockCourseFindById.mockReturnValueOnce(makeChain({
+            _id: courseId,
+            title: 'Ended Course',
+            teacher: teacherId,
+            startDate: pastStart,
+            endDate: pastEnd,
+            enrolledStudents: [studentId],
+            batches: [{ _id: batchId, name: 'Batch 1', students: [studentId] }],
+        }));
+        const resEnded = makeRes();
+        await markAttendance({
+            user: { id: teacherId, role: 'teacher' },
+            body: {
+                courseId,
+                batchId: String(batchId),
+                date: todayStr,
+                attendanceData: [{ studentId: String(studentId), status: 'present' }],
+            },
+        } as any, resEnded);
+        expect(resEnded.statusCode).toBe(400);
+        expect(resEnded.body.code).toBe('COURSE_ENDED');
+        expect(mockAttendanceBulkWrite).not.toHaveBeenCalled();
+
+        // 2b. Active course but selected attendance date is after endDate -> 400 DATE_OUT_OF_RANGE
+        const afterEndDateStr = new Date(futureEnd.getTime() + 2 * 24 * 60 * 60 * 1000).toISOString().slice(0, 10);
+        mockCourseFindById.mockReturnValueOnce(makeChain({
+            _id: courseId,
+            title: 'Active Course',
+            teacher: teacherId,
+            startDate: pastStart,
+            endDate: futureEnd,
+            enrolledStudents: [studentId],
+            batches: [{ _id: batchId, name: 'Batch 1', students: [studentId] }],
+        }));
+        const resDateAfterEnd = makeRes();
+        await markAttendance({
+            user: { id: teacherId, role: 'teacher' },
+            body: {
+                courseId,
+                batchId: String(batchId),
+                date: afterEndDateStr,
+                attendanceData: [{ studentId: String(studentId), status: 'present' }],
+            },
+        } as any, resDateAfterEnd);
+        expect(resDateAfterEnd.statusCode).toBe(400);
+        expect(resDateAfterEnd.body.code).toBe('DATE_OUT_OF_RANGE');
+        expect(mockAttendanceBulkWrite).not.toHaveBeenCalled();
+
+        // 3. Active course window -> 200 and Attendance.bulkWrite called
+        mockCourseFindById.mockReturnValueOnce(makeChain({
+            _id: courseId,
+            title: 'Active Course',
+            teacher: teacherId,
+            startDate: pastStart,
+            endDate: futureEnd,
+            enrolledStudents: [studentId],
+            batches: [{ _id: batchId, name: 'Batch 1', students: [studentId] }],
+        }));
+        mockAttendanceBulkWrite.mockResolvedValueOnce({ modifiedCount: 1 });
+        mockUserFind.mockReturnValueOnce(makeChain([]));
+        const resActive = makeRes();
+        await markAttendance({
+            user: { id: teacherId, role: 'teacher' },
+            body: {
+                courseId,
+                batchId: String(batchId),
+                date: todayStr,
+                attendanceData: [{ studentId: String(studentId), status: 'present' }],
+            },
+            headers: {},
+            protocol: 'https',
+            get: () => 'mifl.example.com',
+        } as any, resActive);
+        expect(resActive.statusCode).toBe(200);
+        expect(mockAttendanceBulkWrite).toHaveBeenCalledTimes(1);
     });
 });

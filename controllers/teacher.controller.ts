@@ -14,6 +14,7 @@ import { NotificationService } from '../services/notification.service.js';
 import { getPortalBaseUrl } from '../services/mail.service.js';
 import { sanityService, isSafeAssetUrl } from '../services/sanity.service.js';
 import { canDirectMessage } from '../services/messaging.service.js';
+import { isAttendanceDateAllowedForCourse } from '../services/courseSchedule.service.js';
 import mongoose from 'mongoose';
 import chalk from 'chalk';
 
@@ -71,7 +72,7 @@ async function authorizeTeacherTarget(
         if (!mongoose.Types.ObjectId.isValid(String(params.courseId))) {
             return { ok: false, status: 400, message: 'Invalid course ID' };
         }
-        courseDoc = await Course.findById(params.courseId).select('title teacher enrolledStudents batches');
+        courseDoc = await Course.findById(params.courseId).select('title teacher enrolledStudents batches startDate endDate');
         if (!courseDoc) {
             return { ok: false, status: 404, message: 'Course not found' };
         }
@@ -428,7 +429,7 @@ export const getTeacherCourses = async (req: any, res: Response) => {
     try {
         const teacherId = req.user.id;
         const courses = await Course.find({ teacher: teacherId })
-            .select('title batches outline curriculumSections curriculumLocked');
+            .select('title batches outline curriculumSections curriculumLocked startDate endDate');
         res.status(200).json({ courses });
     } catch (error: any) {
         res.status(500).json({ message: 'Internal server error' });
@@ -635,10 +636,14 @@ export const getAttendanceData = async (req: any, res: Response) => {
             },
         };
         const records = await Attendance.find(recordFilter);
+        const attendanceLock = auth.courseDoc
+            ? isAttendanceDateAllowedForCourse(auth.courseDoc, date ? String(date) : queryDate)
+            : { allowed: true, status: 'unscheduled', startDate: null, endDate: null, message: null };
 
         res.status(200).json({
             students,
             records,
+            attendanceLock,
         });
     } catch (error: any) {
         res.status(500).json({ message: 'Internal server error' });
@@ -668,6 +673,21 @@ export const markAttendance = async (req: any, res: Response) => {
             return res.status(400).json({ message: 'Invalid attendance date' });
         }
         dateObj.setHours(0, 0, 0, 0);
+
+        if (auth.courseDoc) {
+            const windowCheck = isAttendanceDateAllowedForCourse(
+                auth.courseDoc,
+                date ? String(date) : dateObj
+            );
+            if (!windowCheck.allowed) {
+                return res.status(400).json({
+                    message: windowCheck.message || 'Attendance cannot be marked outside the course schedule window',
+                    code: windowCheck.code,
+                    startDate: windowCheck.startDate,
+                    endDate: windowCheck.endDate,
+                });
+            }
+        }
 
         for (const item of attendanceData) {
             if (!item?.studentId || !auth.rosterIds.has(String(item.studentId))) {

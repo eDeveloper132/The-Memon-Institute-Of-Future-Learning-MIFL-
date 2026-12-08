@@ -45,6 +45,8 @@ export interface ICourse extends Document {
     curriculumLocked: boolean; // Admin lock status
     enrollmentFee: number;
     monthlyFee: number; // NEW: Monthly tuition fee
+    startDate?: Date;
+    endDate?: Date;
     enrolledStudents: Types.ObjectId[]; // Ref to User (Student)
     batches: ICourseBatch[];
     createdAt: Date;

@@ -24,10 +24,23 @@
         </div>
 
         <!-- Summary Cards -->
-        <div class="grid grid-cols-1 md:grid-cols-3 gap-6 mb-12">
+        <div class="grid grid-cols-1 md:grid-cols-3 gap-6 mb-8">
             <ui-card id="attendanceCard" title="Overall Attendance" value="..." color="indigo"></ui-card>
             <ui-card id="feesCard" title="Pending Fees" value="..." color="red"></ui-card>
             <ui-card id="assignmentsCard" title="Pending Assignments" value="..." color="orange"></ui-card>
+        </div>
+
+        <!-- Upcoming (Not Yet Started) Enrolled Courses Notice -->
+        <div id="upcomingCoursesBanner" class="hidden mb-8 bg-amber-50 border border-amber-200 rounded-2xl p-5 shadow-sm">
+            <div class="flex items-start gap-3">
+                <div class="w-10 h-10 rounded-xl bg-amber-100 text-amber-700 flex items-center justify-center shrink-0">
+                    <i class="fa-solid fa-calendar-clock text-lg"></i>
+                </div>
+                <div class="flex-1 min-w-0">
+                    <h3 class="text-sm font-black uppercase tracking-wider text-amber-900">Enrolled Courses Not Started Yet</h3>
+                    <div id="upcomingCoursesList" class="mt-2 space-y-2"></div>
+                </div>
+            </div>
         </div>
 
         <div class="grid grid-cols-1 lg:grid-cols-2 gap-8">
@@ -314,6 +327,55 @@
             });
         }
 
+        function formatCourseDate(iso) {
+            if (!iso) return '';
+            const d = new Date(iso.length === 10 ? `${iso}T00:00:00.000Z` : iso);
+            if (Number.isNaN(d.getTime())) return '';
+            return d.toLocaleDateString('en-US', { year: 'numeric', month: 'short', day: 'numeric', timeZone: 'UTC' });
+        }
+
+        function formatCourseRange(startDate, endDate) {
+            const startLabel = formatCourseDate(startDate);
+            const endLabel = formatCourseDate(endDate);
+            if (startLabel && endLabel) return `${startLabel} to ${endLabel}`;
+            if (startLabel) return startLabel;
+            if (endLabel) return `Ends ${endLabel}`;
+            return '';
+        }
+
+        function renderUpcomingEnrolledCoursesBanner(courses) {
+            const banner = document.getElementById('upcomingCoursesBanner');
+            const list = document.getElementById('upcomingCoursesList');
+            if (!banner || !list) return;
+
+            const upcoming = (courses || []).filter(
+                (c) => c.enrollmentStatus === 'enrolled' && c.courseScheduleStatus === 'not_started'
+            );
+
+            if (upcoming.length === 0) {
+                banner.classList.add('hidden');
+                list.innerHTML = '';
+                return;
+            }
+
+            list.innerHTML = upcoming.map((c) => {
+                const rangeText = formatCourseRange(c.startDate, c.endDate);
+                return `
+                    <div class="flex flex-wrap items-center justify-between gap-2 bg-white/85 px-3.5 py-2.5 rounded-xl border border-amber-200/80 text-xs">
+                        <div class="flex flex-wrap items-center gap-2">
+                            <span class="font-bold text-gray-900">${escapeHtml(c.title)}</span>
+                            ${c.enrolledBatchName ? `<span class="px-2 py-0.5 rounded-full bg-indigo-50 text-indigo-700 border border-indigo-200 font-bold text-[10px]">Batch: ${escapeHtml(c.enrolledBatchName)}</span>` : ''}
+                            <span class="px-2 py-0.5 rounded-full bg-amber-100 text-amber-800 font-black uppercase text-[10px]">Not Started Yet</span>
+                        </div>
+                        <span class="font-bold text-amber-900">
+                            <i class="fa-regular fa-calendar mr-1"></i>Estimated Schedule: ${escapeHtml(rangeText || 'TBA')}
+                        </span>
+                    </div>
+                `;
+            }).join('');
+            banner.classList.remove('hidden');
+        }
+
         async function updateEnrollmentOpportunities() {
             try {
                 const res = await fetch('/api/enrollment/available');
@@ -321,6 +383,7 @@
                     const data = await res.json();
                     const classes = data.classes || [];
                     const courses = data.courses || [];
+                    renderUpcomingEnrolledCoursesBanner(courses);
                     renderOpportunityList('availableClasses', classes, 'Class');
                     renderOpportunityList('availableCourses', courses, 'Course');
                 }
@@ -388,10 +451,40 @@
                         `;
                     } else if (item.enrollmentStatus === 'enrolled' && item.enrolledBatchName) {
                         batchSectionHtml = `
-                            <div class="mt-2.5 flex items-center gap-2">
+                            <div class="mt-2.5 flex flex-wrap items-center gap-2">
                                 <span class="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-green-50 text-green-700 border border-green-100 text-[10px] font-black uppercase tracking-wider">
                                     <i class="fa-solid fa-layer-group"></i> Batch: ${escapeHtml(item.enrolledBatchName)}
                                 </span>
+                            </div>
+                        `;
+                    }
+                }
+
+                let scheduleBannerHtml = '';
+                if (type === 'Course' && (item.startDate || item.endDate)) {
+                    const rangeText = formatCourseRange(item.startDate, item.endDate);
+                    if (item.courseScheduleStatus === 'not_started') {
+                        scheduleBannerHtml = `
+                            <div class="mt-2.5 px-3 py-2 rounded-xl bg-amber-50 border border-amber-200 text-[11px] text-amber-900 flex flex-wrap items-center justify-between gap-2">
+                                <span class="font-black uppercase tracking-wider flex items-center gap-1.5">
+                                    <i class="fa-solid fa-clock text-amber-600"></i> Course Not Started Yet
+                                </span>
+                                <span class="font-bold">Est. ${escapeHtml(rangeText)}</span>
+                            </div>
+                        `;
+                    } else if (item.courseScheduleStatus === 'ended') {
+                        scheduleBannerHtml = `
+                            <div class="mt-2.5 px-3 py-2 rounded-xl bg-red-50 border border-red-200 text-[11px] text-red-800 flex flex-wrap items-center justify-between gap-2">
+                                <span class="font-black uppercase tracking-wider flex items-center gap-1.5">
+                                    <i class="fa-solid fa-flag-checkered text-red-600"></i> Course Ended
+                                </span>
+                                <span class="font-bold">${escapeHtml(rangeText)}</span>
+                            </div>
+                        `;
+                    } else if (rangeText) {
+                        scheduleBannerHtml = `
+                            <div class="mt-2 text-[11px] text-emerald-700 font-semibold flex items-center gap-1.5">
+                                <i class="fa-regular fa-calendar"></i> Schedule: ${escapeHtml(rangeText)}
                             </div>
                         `;
                     }
@@ -413,6 +506,7 @@
                             ${renderEnrollmentButton(item, type, batches)}
                         </div>
                     </div>
+                    ${scheduleBannerHtml}
                     ${batchSectionHtml}
                 </div>
             `;
