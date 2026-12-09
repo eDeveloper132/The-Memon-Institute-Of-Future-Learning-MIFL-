@@ -20,6 +20,9 @@
   "categories": [
     "education"
   ],
+  "prefer_related_applications": false,
+  "related_applications": [],
+  "scope_extensions": [],
   "icons": [
     {
       "src": "/icons/android/launchericon-144x144.png",

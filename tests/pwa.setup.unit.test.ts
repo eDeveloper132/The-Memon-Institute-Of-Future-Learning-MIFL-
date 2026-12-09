@@ -32,6 +32,9 @@ describe('PWA Setup (Manifest, Icons, Service Worker, Express & HTML)', () => {
         expect(manifest.scope).toBe('/');
         expect(manifest.theme_color).toBe('#ffffff');
         expect(manifest.background_color).toBe('#ffffff');
+        expect(manifest.prefer_related_applications).toBe(false);
+        expect(Array.isArray(manifest.related_applications)).toBe(true);
+        expect(Array.isArray(manifest.scope_extensions)).toBe(true);
         expect(Array.isArray(manifest.icons)).toBe(true);
         expect(manifest.icons.length).toBeGreaterThanOrEqual(112);
 
