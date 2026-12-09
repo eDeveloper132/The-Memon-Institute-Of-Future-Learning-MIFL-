@@ -34,6 +34,8 @@ export const securityMiddleware = [
                 "connect-src": ["'self'", "https://vercel.live", "https://*.vercel.live", "wss://*.vercel.app", "https://cdn.socket.io"],
                 "font-src": ["'self'", "https://fonts.gstatic.com", "cdnjs.cloudflare.com"],
                 "frame-src": ["'self'", "https://vercel.live"],
+                "worker-src": ["'self'"],
+                "manifest-src": ["'self'"],
             },
         },
     }),
