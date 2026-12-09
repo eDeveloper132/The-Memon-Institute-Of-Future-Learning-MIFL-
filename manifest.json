@@ -1,0 +1,22 @@
+{
+  "background_color": "#ffffff",
+  "dir": "ltr",
+  "display": "fullscreen",
+  "name": "MIFL OFFICIAL",
+  "orientation": "any",
+  "scope": "/",
+  "short_name": "MIFL",
+  "start_url": "/",
+  "theme_color": "#ffffff",
+  "description": "For Education Purpose",
+  "lang": "en",
+  "display_override": [
+    "fullscreen",
+    "window-controls-overlay",
+    "browser",
+    "standalone"
+  ],
+  "categories": [
+    "education"
+  ]
+}
