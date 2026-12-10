@@ -32,7 +32,7 @@
         <header class="flex justify-between items-end">
             <div>
                 <h1 class="text-3xl font-black text-gray-900 tracking-tight">Material Distribution</h1>
-                <p class="text-gray-500 font-medium mt-1">Upload and distribute standalone PDFs and documents directly to your students.</p>
+                <p class="text-gray-500 font-medium mt-1">Upload and distribute PDFs, documents, and recorded lecture videos directly to your students.</p>
             </div>
             <button id="showUploadModal" class="bg-blue-600 text-white px-6 py-2.5 rounded-xl font-bold shadow-lg shadow-blue-200 hover:bg-blue-700 hover:scale-[1.02] transition-all active:scale-95 flex items-center gap-2">
                 <i class="fa-solid fa-cloud-arrow-up"></i> New Upload
@@ -96,16 +96,28 @@
                     <textarea id="description" placeholder="Optional description or instructions for students..." class="w-full p-4 bg-white border border-gray-200 rounded-xl text-sm text-gray-600 focus:ring-2 focus:ring-blue-500 outline-none shadow-sm h-24 resize-none"></textarea>
                 </div>
 
-                <!-- File Upload -->
+                <!-- File / Recorded Video Upload -->
                 <div class="space-y-3 pt-4 border-t border-gray-50">
-                    <label class="block text-xs font-black text-gray-400 uppercase tracking-widest">3. Upload File</label>
-                    <div class="relative group">
-                        <input type="file" id="fileInput" required accept=".pdf,.doc,.docx" class="absolute inset-0 w-full h-full opacity-0 cursor-pointer z-10">
+                    <div class="flex items-center justify-between gap-2 flex-wrap">
+                        <label class="block text-xs font-black text-gray-400 uppercase tracking-widest">3. Upload File or Recorded Video</label>
+                        <div class="flex gap-1 p-1 bg-gray-100 rounded-lg">
+                            <button type="button" id="sourceModeFileBtn" class="px-3 py-1 rounded-md text-xs font-bold bg-white text-blue-600 shadow-sm transition-all">Upload File</button>
+                            <button type="button" id="sourceModeVideoUrlBtn" class="px-3 py-1 rounded-md text-xs font-bold text-gray-500 hover:text-gray-700 transition-all">Recorded Video URL</button>
+                        </div>
+                    </div>
+
+                    <div id="fileUploadWrap" class="relative group">
+                        <input type="file" id="fileInput" required accept=".pdf,.doc,.docx,.jpg,.jpeg,.png,.webp,.mp4,.webm,.ogv,.mov,.m4v,video/mp4,video/webm,video/ogg,video/quicktime" class="absolute inset-0 w-full h-full opacity-0 cursor-pointer z-10">
                         <div class="w-full p-6 border-2 border-dashed border-gray-200 rounded-2xl bg-gray-50 flex flex-col items-center justify-center gap-2 group-hover:border-blue-400 group-hover:bg-blue-50 transition-colors">
                             <i class="fa-solid fa-cloud-arrow-up text-3xl text-gray-400 group-hover:text-blue-500"></i>
-                            <p id="fileNameDisplay" class="text-sm font-bold text-gray-600">Click to browse or drag file here</p>
-                            <p class="text-[10px] text-gray-400 uppercase tracking-widest">PDF, DOCX up to 10MB</p>
+                            <p id="fileNameDisplay" class="text-sm font-bold text-gray-600 text-center">Click to browse or drag file / video here</p>
+                            <p class="text-[10px] text-gray-400 uppercase tracking-widest text-center">PDF, DOCX, Images, or Recorded Videos (MP4, WEBM, MOV, OGV, M4V)</p>
                         </div>
+                    </div>
+
+                    <div id="videoUrlWrap" class="hidden space-y-2">
+                        <input type="url" id="videoUrlInput" placeholder="https://... (Direct MP4/WEBM, YouTube, Vimeo, or Google Drive link)" class="w-full p-4 bg-white border border-gray-200 rounded-xl text-sm font-medium text-gray-800 focus:ring-2 focus:ring-purple-500 outline-none shadow-sm">
+                        <p class="text-[11px] text-gray-400">Recommended for large HD recorded lectures (&gt;4 MB). Students can watch inline without a download button.</p>
                     </div>
                 </div>
 
@@ -116,14 +128,100 @@
         </div>
     </div>
 
+    <!-- Video Preview Modal (No Download) -->
+    <div id="videoPreviewModal" class="fixed inset-0 bg-gray-900/75 backdrop-blur-sm hidden z-[120] flex items-center justify-center p-4">
+        <div class="bg-white rounded-[2rem] shadow-2xl w-full max-w-4xl overflow-hidden flex flex-col max-h-[90vh]">
+            <div class="px-6 py-4 border-b border-gray-100 flex justify-between items-center bg-gray-50/70">
+                <div class="flex items-center gap-3 min-w-0">
+                    <div class="w-9 h-9 rounded-xl bg-purple-100 text-purple-600 flex items-center justify-center shrink-0">
+                        <i class="fa-solid fa-film"></i>
+                    </div>
+                    <div class="min-w-0">
+                        <h3 id="previewVideoTitle" class="text-base font-black text-gray-900 truncate">Recorded Lecture</h3>
+                        <p id="previewVideoMeta" class="text-[11px] font-semibold text-gray-400 truncate">Stream only &bull; Downloading disabled</p>
+                    </div>
+                </div>
+                <button type="button" id="closeVideoPreviewBtn" class="w-9 h-9 rounded-full hover:bg-gray-200 text-gray-500 flex items-center justify-center text-2xl leading-none">&times;</button>
+            </div>
+            <div id="previewVideoContainer" class="p-4 sm:p-6 bg-black flex items-center justify-center">
+                <video id="teacherVideoPlayer" controls controlsList="nodownload" disablePictureInPicture playsinline preload="metadata" class="hidden w-full max-h-[70vh] rounded-xl bg-black"></video>
+                <div id="teacherIframeWrap" class="hidden w-full aspect-video rounded-xl overflow-hidden bg-black">
+                    <iframe id="teacherVideoIframe" class="w-full h-full border-0" allow="autoplay; fullscreen; picture-in-picture" allowfullscreen></iframe>
+                </div>
+            </div>
+        </div>
+    </div>
+
     <script type="module">
         import { showToast } from '/components/ui-components.js?v=1.6';
 
         const state = {
             classes: [],
             courses: [],
-            materials: []
+            materials: [],
+            editingId: null,
+            sourceMode: 'file' // 'file' | 'videoUrl'
         };
+
+        const VIDEO_EXT_RE = /\.(mp4|webm|ogv|mov|m4v)(\?|#|$)/i;
+
+        function isVideoMaterial(m) {
+            if (!m) return false;
+            if (m.type === 'video') return true;
+            const url = m.fileUrl || m.link || '';
+            return VIDEO_EXT_RE.test(url);
+        }
+
+        function detectMaterialTypeFromFile(file) {
+            if (!file) return 'other';
+            const mime = (file.type || '').toLowerCase();
+            const name = (file.name || '').toLowerCase();
+            if (mime.startsWith('video/') || VIDEO_EXT_RE.test(name)) return 'video';
+            if (mime === 'application/pdf' || name.endsWith('.pdf')) return 'pdf';
+            if (name.endsWith('.doc') || name.endsWith('.docx') || mime.includes('word')) return 'doc';
+            return 'other';
+        }
+
+        function toEmbedVideoUrl(rawUrl) {
+            try {
+                const parsed = new URL(rawUrl);
+                const host = parsed.hostname.replace(/^www\./i, '').toLowerCase();
+                if (host === 'youtube.com' || host === 'm.youtube.com') {
+                    const v = parsed.searchParams.get('v');
+                    if (v) return `https://www.youtube-nocookie.com/embed/${encodeURIComponent(v)}?rel=0`;
+                    const embedMatch = parsed.pathname.match(/^\/embed\/([^/?#]+)/);
+                    if (embedMatch) return `https://www.youtube-nocookie.com/embed/${encodeURIComponent(embedMatch[1])}?rel=0`;
+                }
+                if (host === 'youtu.be') {
+                    const id = parsed.pathname.replace(/^\//, '').split('/')[0];
+                    if (id) return `https://www.youtube-nocookie.com/embed/${encodeURIComponent(id)}?rel=0`;
+                }
+                if (host === 'vimeo.com') {
+                    const id = parsed.pathname.replace(/^\//, '').split('/')[0];
+                    if (/^\d+$/.test(id)) return `https://player.vimeo.com/video/${id}`;
+                }
+                if (host === 'drive.google.com') {
+                    const fileMatch = parsed.pathname.match(/\/file\/d\/([^/]+)/);
+                    if (fileMatch) return `https://drive.google.com/file/d/${encodeURIComponent(fileMatch[1])}/preview`;
+                }
+            } catch {
+                return null;
+            }
+            return null;
+        }
+
+        function getMaterialVisual(m) {
+            if (isVideoMaterial(m)) {
+                return { icon: 'fa-solid fa-film', badge: 'Recorded Video', boxClass: 'bg-purple-50 text-purple-600 border-purple-100', badgeClass: 'bg-purple-50 text-purple-600' };
+            }
+            if (m.type === 'doc' || /\.(doc|docx)(\?|#|$)/i.test(m.fileUrl || '')) {
+                return { icon: 'fa-solid fa-file-word', badge: 'Document', boxClass: 'bg-blue-50 text-blue-600 border-blue-100', badgeClass: 'bg-blue-50 text-blue-600' };
+            }
+            if (m.type === 'pdf' || /\.pdf(\?|#|$)/i.test(m.fileUrl || '')) {
+                return { icon: 'fa-solid fa-file-pdf', badge: 'PDF', boxClass: 'bg-red-50 text-red-600 border-red-100', badgeClass: 'bg-red-50 text-red-600' };
+            }
+            return { icon: 'fa-solid fa-file-lines', badge: 'Resource', boxClass: 'bg-blue-50 text-blue-600 border-blue-100', badgeClass: 'bg-gray-100 text-gray-600' };
+        }
 
         function escapeHtml(val) {
             return String(val ?? '')
@@ -151,10 +249,76 @@
             targetSelect: document.getElementById('targetSelect'),
             fileInput: document.getElementById('fileInput'),
             fileNameDisplay: document.getElementById('fileNameDisplay'),
+            fileUploadWrap: document.getElementById('fileUploadWrap'),
+            videoUrlWrap: document.getElementById('videoUrlWrap'),
+            videoUrlInput: document.getElementById('videoUrlInput'),
+            sourceModeFileBtn: document.getElementById('sourceModeFileBtn'),
+            sourceModeVideoUrlBtn: document.getElementById('sourceModeVideoUrlBtn'),
             submitBtn: document.getElementById('submitBtn'),
             materialsList: document.getElementById('materialsList'),
-            emptyState: document.getElementById('emptyState')
+            emptyState: document.getElementById('emptyState'),
+            videoPreviewModal: document.getElementById('videoPreviewModal'),
+            previewVideoTitle: document.getElementById('previewVideoTitle'),
+            previewVideoMeta: document.getElementById('previewVideoMeta'),
+            previewVideoContainer: document.getElementById('previewVideoContainer'),
+            teacherVideoPlayer: document.getElementById('teacherVideoPlayer'),
+            teacherIframeWrap: document.getElementById('teacherIframeWrap'),
+            teacherVideoIframe: document.getElementById('teacherVideoIframe'),
+            closeVideoPreviewBtn: document.getElementById('closeVideoPreviewBtn')
         };
+
+        function setSourceMode(mode) {
+            state.sourceMode = mode;
+            if (mode === 'videoUrl') {
+                els.sourceModeVideoUrlBtn.className = 'px-3 py-1 rounded-md text-xs font-bold bg-white text-purple-600 shadow-sm transition-all';
+                els.sourceModeFileBtn.className = 'px-3 py-1 rounded-md text-xs font-bold text-gray-500 hover:text-gray-700 transition-all';
+                els.fileUploadWrap.classList.add('hidden');
+                els.videoUrlWrap.classList.remove('hidden');
+                els.fileInput.required = false;
+                els.videoUrlInput.required = !state.editingId;
+            } else {
+                els.sourceModeFileBtn.className = 'px-3 py-1 rounded-md text-xs font-bold bg-white text-blue-600 shadow-sm transition-all';
+                els.sourceModeVideoUrlBtn.className = 'px-3 py-1 rounded-md text-xs font-bold text-gray-500 hover:text-gray-700 transition-all';
+                els.fileUploadWrap.classList.remove('hidden');
+                els.videoUrlWrap.classList.add('hidden');
+                els.videoUrlInput.required = false;
+                els.fileInput.required = !state.editingId;
+            }
+        }
+
+        function openVideoPreview(material) {
+            const url = safeUrl(material.fileUrl || material.link);
+            if (url === '#') {
+                showToast('Video URL is unavailable', 'error');
+                return;
+            }
+            els.previewVideoTitle.textContent = material.title || 'Recorded Lecture';
+            els.previewVideoMeta.textContent = material.description || 'Recorded lecture • Watch only';
+
+            const embedUrl = toEmbedVideoUrl(url);
+            if (embedUrl) {
+                els.teacherVideoPlayer.pause();
+                els.teacherVideoPlayer.removeAttribute('src');
+                els.teacherVideoPlayer.classList.add('hidden');
+                els.teacherVideoIframe.src = embedUrl;
+                els.teacherIframeWrap.classList.remove('hidden');
+            } else {
+                els.teacherVideoIframe.src = '';
+                els.teacherIframeWrap.classList.add('hidden');
+                els.teacherVideoPlayer.src = url;
+                els.teacherVideoPlayer.classList.remove('hidden');
+                els.teacherVideoPlayer.load();
+            }
+            els.videoPreviewModal.classList.remove('hidden');
+        }
+
+        function closeVideoPreview() {
+            els.teacherVideoPlayer.pause();
+            els.teacherVideoPlayer.removeAttribute('src');
+            els.teacherVideoPlayer.load();
+            els.teacherVideoIframe.src = '';
+            els.videoPreviewModal.classList.add('hidden');
+        }
 
         async function init() {
             try {
@@ -219,33 +383,43 @@
             
             els.materialsList.innerHTML = state.materials.sort((a,b) => new Date(b.createdAt) - new Date(a.createdAt)).map(m => {
                 const href = safeUrl(m.fileUrl || m.link);
+                const isVideo = isVideoMaterial(m);
+                const vis = getMaterialVisual(m);
+                const targetName = m.course?.title || m.class?.name || (m.course ? 'Course Level' : 'Class Level');
                 return `
-                <div class="flex items-center justify-between p-4 bg-gray-50/50 rounded-2xl border border-gray-100 hover:bg-white hover:shadow-md transition-all">
-                    <div class="flex items-center gap-4">
-                        <div class="w-12 h-12 rounded-xl bg-blue-50 text-blue-600 flex items-center justify-center text-xl shadow-sm border border-blue-100">
-                            <i class="fa-solid fa-file-pdf"></i>
+                <div class="flex items-center justify-between p-4 bg-gray-50/50 rounded-2xl border border-gray-100 hover:bg-white hover:shadow-md transition-all gap-4">
+                    <div class="flex items-center gap-4 min-w-0">
+                        <div class="w-12 h-12 rounded-xl ${vis.boxClass} flex items-center justify-center text-xl shadow-sm border shrink-0">
+                            <i class="${vis.icon}"></i>
                         </div>
-                        <div>
-                            <h4 class="font-bold text-gray-900">${escapeHtml(m.title)}</h4>
+                        <div class="min-w-0">
+                            <div class="flex items-center gap-2 flex-wrap">
+                                <h4 class="font-bold text-gray-900 truncate">${escapeHtml(m.title)}</h4>
+                                <span class="px-2 py-0.5 rounded-full text-[10px] font-black uppercase ${vis.badgeClass}">${vis.badge}</span>
+                            </div>
                             <div class="flex items-center gap-2 mt-1 text-[10px] font-black text-gray-400 uppercase tracking-widest">
                                 <span>${new Date(m.createdAt).toLocaleDateString()}</span>
                                 <span>&bull;</span>
-                                <span class="text-blue-500">${m.course ? 'Course Level' : 'Class Level'}</span>
+                                <span class="text-blue-500">${escapeHtml(targetName)}</span>
                             </div>
                         </div>
                     </div>
-                    <div class="flex items-center gap-2">
+                    <div class="flex items-center gap-2 shrink-0">
                         <button data-action="edit" data-id="${escapeHtml(m._id)}" class="w-10 h-10 rounded-full bg-white border border-gray-100 flex items-center justify-center text-gray-400 hover:text-blue-600 hover:border-blue-200 hover:shadow-sm transition-all" title="Edit">
                             <i class="fa-solid fa-pen pointer-events-none"></i>
                         </button>
                         <button data-action="delete" data-id="${escapeHtml(m._id)}" class="w-10 h-10 rounded-full bg-white border border-gray-100 flex items-center justify-center text-gray-400 hover:text-red-600 hover:border-red-200 hover:shadow-sm transition-all" title="Delete">
                             <i class="fa-solid fa-trash pointer-events-none"></i>
                         </button>
-                        ${href !== '#' ? `
-                            <a href="${escapeHtml(href)}" target="_blank" rel="noopener noreferrer" class="w-10 h-10 rounded-full bg-white border border-gray-100 flex items-center justify-center text-gray-400 hover:text-green-600 hover:border-green-200 hover:shadow-sm transition-all" title="Download">
-                                <i class="fa-solid fa-download"></i>
-                            </a>
-                        ` : ''}
+                        ${href !== '#' ? (
+                            isVideo
+                                ? `<button type="button" data-action="preview" data-id="${escapeHtml(m._id)}" class="px-3 h-10 rounded-full bg-purple-50 border border-purple-100 flex items-center justify-center gap-1.5 text-purple-600 hover:bg-purple-600 hover:text-white text-xs font-bold shadow-sm transition-all" title="Watch Video">
+                                    <i class="fa-solid fa-circle-play pointer-events-none"></i> Watch
+                                   </button>`
+                                : `<a href="${escapeHtml(href)}" target="_blank" rel="noopener noreferrer" download class="w-10 h-10 rounded-full bg-white border border-gray-100 flex items-center justify-center text-gray-400 hover:text-green-600 hover:border-green-200 hover:shadow-sm transition-all" title="Download">
+                                    <i class="fa-solid fa-download"></i>
+                                   </a>`
+                        ) : ''}
                     </div>
                 </div>
             `;
@@ -266,8 +440,16 @@
             updateDropdown(targetType);
             els.targetSelect.value = material.course ? material.course._id || material.course : material.class._id || material.class;
 
-            els.fileNameDisplay.textContent = 'Keep existing file or upload new one';
+            if (material.link && !material.fileUrl && isVideoMaterial(material)) {
+                setSourceMode('videoUrl');
+                els.videoUrlInput.value = material.link;
+            } else {
+                setSourceMode('file');
+                els.videoUrlInput.value = '';
+            }
+            els.fileNameDisplay.textContent = 'Keep existing file/video or upload new one';
             els.fileInput.required = false;
+            els.videoUrlInput.required = false;
 
             els.submitBtn.innerHTML = '<i class="fa-solid fa-save"></i> Save Changes';
             document.getElementById('showUploadModal').click();
@@ -291,7 +473,7 @@
         }
 
         function setupListeners() {
-            // Event delegation for Edit/Delete buttons
+            // Event delegation for Edit/Delete/Preview buttons
             els.materialsList.addEventListener('click', (e) => {
                 const btn = e.target.closest('button');
                 if (!btn) return;
@@ -301,14 +483,29 @@
                 
                 if (action === 'edit') handleEdit(id);
                 if (action === 'delete') handleDelete(id);
+                if (action === 'preview') {
+                    const material = state.materials.find(m => m._id === id);
+                    if (material) openVideoPreview(material);
+                }
             });
+
+            // Block contextmenu on preview video player (no Save Video As)
+            els.previewVideoContainer.addEventListener('contextmenu', (e) => e.preventDefault());
+            els.closeVideoPreviewBtn.addEventListener('click', closeVideoPreview);
+            els.videoPreviewModal.addEventListener('click', (e) => {
+                if (e.target === els.videoPreviewModal) closeVideoPreview();
+            });
+
+            els.sourceModeFileBtn.addEventListener('click', () => setSourceMode('file'));
+            els.sourceModeVideoUrlBtn.addEventListener('click', () => setSourceMode('videoUrl'));
 
             // Modal Toggles
             document.getElementById('showUploadModal').onclick = () => {
                 if (!state.editingId) {
                     els.form.reset();
+                    setSourceMode('file');
                     els.fileInput.required = true;
-                    els.fileNameDisplay.textContent = 'Click to browse or drag file here';
+                    els.fileNameDisplay.textContent = 'Click to browse or drag file / video here';
                     els.submitBtn.innerHTML = '<i class="fa-solid fa-paper-plane"></i> Distribute Material';
                     document.querySelector('input[name="targetType"][value="class"]').checked = true;
                     updateDropdown('class');
@@ -343,21 +540,25 @@
                 }
             };
 
-            // Form Submit (Sanity Upload + DB Save)
+            // Form Submit (Sanity Upload or Video Link + DB Save)
             els.form.onsubmit = async (e) => {
                 e.preventDefault();
                 
-                const file = els.fileInput.files[0];
+                const file = state.sourceMode === 'file' ? els.fileInput.files[0] : null;
+                const videoUrl = state.sourceMode === 'videoUrl' ? els.videoUrlInput.value.trim() : '';
                 const targetType = document.querySelector('input[name="targetType"]:checked').value;
                 const targetId = els.targetSelect.value;
+                const existingMaterial = state.editingId ? state.materials.find(m => m._id === state.editingId) : null;
                 
                 if (!targetId) return showToast('Please select a target.', 'error');
-                if (!state.editingId && !file) return showToast('Please select a file.', 'error');
+                if (!state.editingId && state.sourceMode === 'file' && !file) return showToast('Please select a file or video to upload.', 'error');
+                if (!state.editingId && state.sourceMode === 'videoUrl' && !videoUrl) return showToast('Please paste a recorded video URL.', 'error');
 
                 els.submitBtn.disabled = true;
                 
                 try {
                     let fileUrl = null;
+                    let resolvedType = existingMaterial?.type || 'other';
 
                     // 1. Upload to Sanity (only if file is selected)
                     if (file) {
@@ -370,21 +571,33 @@
                             body: formData
                         });
                         
-                        if (!sanityRes.ok) throw new Error('Sanity upload failed');
-                        const asset = await sanityRes.json();
+                        if (sanityRes.status === 413) {
+                            throw new Error('Video file exceeds server upload size limit (~4.5MB on serverless hosting). Compress the video or switch to "Recorded Video URL".');
+                        }
+                        const asset = await sanityRes.json().catch(() => ({}));
+                        if (!sanityRes.ok) throw new Error(asset.message || 'File upload failed');
                         fileUrl = asset.url;
+                        resolvedType = asset.materialType || detectMaterialTypeFromFile(file);
+                    } else if (state.sourceMode === 'videoUrl' && videoUrl) {
+                        resolvedType = 'video';
                     }
 
                     els.submitBtn.innerHTML = '<i class="fa-solid fa-spinner fa-spin"></i> Saving Record...';
 
                     // 2. Save to DB
                     const dbPayload = {
-                        title: document.getElementById('title').value,
-                        description: document.getElementById('description').value,
-                        type: 'pdf', // Simplification for MVP
+                        title: document.getElementById('title').value.trim(),
+                        description: document.getElementById('description').value.trim(),
+                        type: resolvedType,
                     };
                     
-                    if (fileUrl) dbPayload.fileUrl = fileUrl;
+                    if (fileUrl) {
+                        dbPayload.fileUrl = fileUrl;
+                        dbPayload.link = '';
+                    } else if (state.sourceMode === 'videoUrl' && videoUrl) {
+                        dbPayload.link = videoUrl;
+                        dbPayload.fileUrl = '';
+                    }
                     
                     // Clear both targets first, then assign the new one
                     dbPayload.course = null;
@@ -400,23 +613,23 @@
                         body: JSON.stringify(dbPayload)
                     });
 
-                    if (!dbRes.ok) throw new Error('Database save failed');
-                    
-                    const savedMaterial = await dbRes.json();
+                    const savedMaterial = await dbRes.json().catch(() => ({}));
+                    if (!dbRes.ok) throw new Error(savedMaterial.message || 'Database save failed');
                     
                     if (state.editingId) {
                         const index = state.materials.findIndex(m => m._id === state.editingId);
-                        state.materials[index] = savedMaterial.material;
+                        if (index !== -1) state.materials[index] = savedMaterial.material;
                         showToast('Material updated successfully!', 'success');
                     } else {
                         state.materials.unshift(savedMaterial.material);
-                        showToast('Material distributed successfully!', 'success');
+                        showToast(resolvedType === 'video' ? 'Recorded video distributed successfully!' : 'Material distributed successfully!', 'success');
                     }
                     
                     renderMaterials();
                     
                     els.form.reset();
-                    els.fileNameDisplay.textContent = 'Click to browse or drag file here';
+                    setSourceMode('file');
+                    els.fileNameDisplay.textContent = 'Click to browse or drag file / video here';
                     document.getElementById('closeModal').click();
 
                 } catch (err) {

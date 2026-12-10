@@ -24,6 +24,40 @@ import mongoose from 'mongoose';
 import chalk from 'chalk';
 
 const VALID_ATTENDANCE_STATUSES = new Set(['present', 'absent', 'late', 'excused']);
+const VALID_MATERIAL_TYPES = new Set(['pdf', 'doc', 'video', 'link', 'other']);
+const VIDEO_URL_EXT_REGEX = /\.(mp4|webm|ogv|mov|m4v)(\?|#|$)/i;
+
+export function inferMaterialType(
+    explicitType?: unknown,
+    fileUrl?: unknown,
+    link?: unknown
+): 'pdf' | 'doc' | 'video' | 'link' | 'other' {
+    const fileStr = typeof fileUrl === 'string' ? fileUrl.trim() : '';
+    const linkStr = typeof link === 'string' ? link.trim() : '';
+
+    // Always classify uploaded video files as 'video' so download controls are never rendered
+    if (fileStr && VIDEO_URL_EXT_REGEX.test(fileStr)) {
+        return 'video';
+    }
+
+    const normalized = typeof explicitType === 'string' ? explicitType.trim().toLowerCase() : '';
+    if (VALID_MATERIAL_TYPES.has(normalized)) {
+        return normalized as 'pdf' | 'doc' | 'video' | 'link' | 'other';
+    }
+
+    if (fileStr) {
+        if (/\.pdf(\?|#|$)/i.test(fileStr)) return 'pdf';
+        if (/\.(doc|docx)(\?|#|$)/i.test(fileStr)) return 'doc';
+        return 'other';
+    }
+
+    if (linkStr) {
+        if (VIDEO_URL_EXT_REGEX.test(linkStr)) return 'video';
+        return 'link';
+    }
+
+    return 'other';
+}
 const MAX_ACTIVITY_DURATION_MS = 24 * 60 * 60 * 1000;
 const MAX_ACTIVITY_NAME_LENGTH = 200;
 const ACTIVITY_DURATION_REGEX = /^(\d{2}):([0-5]\d):([0-5]\d)$/;
@@ -644,11 +678,15 @@ export const uploadMaterialAsset = async (req: any, res: Response) => {
         }
 
         const asset = await sanityService.uploadAsset(req.file.buffer, req.file.originalname, req.file.mimetype);
+        const materialType = req.file.mimetype.startsWith('video/')
+            ? 'video'
+            : inferMaterialType(undefined, asset.url);
 
         res.status(201).json({ 
             url: asset.url,
             filename: req.file.originalname,
-            contentType: req.file.mimetype
+            contentType: req.file.mimetype,
+            materialType,
         });
     } catch (error) {
         console.error(chalk.red('[Teacher Controller] uploadMaterialAsset error:'), error);
@@ -1218,6 +1256,10 @@ export const gradeSubmission = async (req: any, res: Response) => {
 export const uploadMaterial = async (req: any, res: Response) => {
     try {
         const { title, description, type, course, class: classId, batch, fileUrl, link } = req.body;
+        const trimmedTitle = typeof title === 'string' ? title.trim() : '';
+        if (!trimmedTitle) {
+            return res.status(400).json({ message: 'Material title is required.' });
+        }
         if (!course && !classId) {
             return res.status(400).json({ message: 'Material must be assigned to either a course or a class.' });
         }
@@ -1231,23 +1273,30 @@ export const uploadMaterial = async (req: any, res: Response) => {
             return res.status(auth.status).json({ message: auth.message });
         }
 
-        if (fileUrl && !isSafeAssetUrl(String(fileUrl))) {
+        const trimmedFileUrl = typeof fileUrl === 'string' ? fileUrl.trim() : '';
+        const trimmedLink = typeof link === 'string' ? link.trim() : '';
+        if (!trimmedFileUrl && !trimmedLink) {
+            return res.status(400).json({ message: 'Please upload a file or provide a valid resource link.' });
+        }
+        if (trimmedFileUrl && !isSafeAssetUrl(trimmedFileUrl)) {
             return res.status(400).json({ message: 'Invalid or unsafe fileUrl' });
         }
-        if (link && !isSafeAssetUrl(String(link))) {
+        if (trimmedLink && !isSafeAssetUrl(trimmedLink)) {
             return res.status(400).json({ message: 'Invalid or unsafe external link URL' });
         }
 
+        const resolvedType = inferMaterialType(type, trimmedFileUrl, trimmedLink);
+
         const materialPayload: Record<string, unknown> = {
-            title: String(title || '').trim(),
-            type: ['pdf', 'doc', 'video', 'link', 'other'].includes(type) ? type : 'other',
+            title: trimmedTitle,
+            type: resolvedType,
             teacher: req.user.id,
         };
         if (typeof description === 'string') materialPayload.description = description.trim();
         if (course) materialPayload.course = course;
         if (classId) materialPayload.class = classId;
-        if (fileUrl) materialPayload.fileUrl = String(fileUrl).trim();
-        if (link) materialPayload.link = String(link).trim();
+        if (trimmedFileUrl) materialPayload.fileUrl = trimmedFileUrl;
+        if (trimmedLink) materialPayload.link = trimmedLink;
 
         const material: any = await Material.create(materialPayload);
 
@@ -1256,11 +1305,14 @@ export const uploadMaterial = async (req: any, res: Response) => {
             const targetIds = Array.from(auth.rosterIds);
             if (targetIds.length > 0) {
                 const baseUrl = getRequestBaseUrl(req);
+                const isVideo = resolvedType === 'video';
                 await NotificationService.sendToMany({
                     recipientIds: targetIds,
                     type: 'ACADEMIC',
-                    title: `New Study Material: ${material.title}`,
-                    content: `New study material "${material.title}" has been uploaded.`,
+                    title: isVideo ? `New Recorded Lecture: ${material.title}` : `New Study Material: ${material.title}`,
+                    content: isVideo
+                        ? `A new recorded video "${material.title}" has been posted to your Course Materials.`
+                        : `New study material "${material.title}" has been uploaded.`,
                     data: {
                         title: material.title,
                         course: auth.courseDoc?.title,
@@ -1326,11 +1378,17 @@ export const updateMaterial = async (req: any, res: Response) => {
         const allowedUpdates: Record<string, unknown> = {};
         if (title !== undefined) allowedUpdates.title = String(title).trim();
         if (description !== undefined) allowedUpdates.description = String(description).trim();
-        if (type !== undefined && ['pdf', 'doc', 'video', 'link', 'other'].includes(type)) allowedUpdates.type = type;
         if (course !== undefined) allowedUpdates.course = course || undefined;
         if (classId !== undefined) allowedUpdates.class = classId || undefined;
         if (fileUrl !== undefined) allowedUpdates.fileUrl = fileUrl ? String(fileUrl).trim() : undefined;
         if (link !== undefined) allowedUpdates.link = link ? String(link).trim() : undefined;
+        if (type !== undefined || fileUrl !== undefined || link !== undefined) {
+            allowedUpdates.type = inferMaterialType(
+                type !== undefined ? type : material.type,
+                fileUrl !== undefined ? fileUrl : material.fileUrl,
+                link !== undefined ? link : material.link
+            );
+        }
 
         const updated = await Material.findByIdAndUpdate(id, { $set: allowedUpdates }, { new: true, runValidators: true });
         res.status(200).json({ message: 'Material updated successfully', material: updated });

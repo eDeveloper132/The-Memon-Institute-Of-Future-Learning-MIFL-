@@ -31,7 +31,7 @@
     <main class="p-8 max-w-7xl mx-auto">
         <div class="mb-8">
             <h2 class="text-3xl font-bold text-gray-900">Course Materials</h2>
-            <p class="text-gray-500 mt-2">Access learning resources, lecture notes, and supplementary files.</p>
+            <p class="text-gray-500 mt-2">Access learning resources, lecture notes, recorded videos, and supplementary files.</p>
         </div>
 
         <div id="materialsList" class="space-y-8">
@@ -39,10 +39,144 @@
         </div>
     </main>
 
+    <!-- Stream-Only Video Player Modal (Download Explicitly Disabled for Videos) -->
+    <div id="videoPlayerModal" class="fixed inset-0 bg-gray-900/80 backdrop-blur-sm hidden z-[120] flex items-center justify-center p-4">
+        <div class="bg-white rounded-[2rem] shadow-2xl w-full max-w-4xl overflow-hidden flex flex-col max-h-[90vh]">
+            <div class="px-6 py-4 border-b border-gray-100 flex justify-between items-center bg-gray-50/70">
+                <div class="flex items-center gap-3 min-w-0">
+                    <div class="w-10 h-10 rounded-xl bg-purple-100 text-purple-600 flex items-center justify-center shrink-0">
+                        <i class="fa-solid fa-film"></i>
+                    </div>
+                    <div class="min-w-0">
+                        <h3 id="modalVideoTitle" class="text-base font-black text-gray-900 truncate">Recorded Lecture</h3>
+                        <p id="modalVideoDesc" class="text-xs text-gray-500 truncate">Watch only &bull; Video downloads are disabled</p>
+                    </div>
+                </div>
+                <button type="button" id="closeVideoModalBtn" class="w-9 h-9 rounded-full hover:bg-gray-200 text-gray-500 flex items-center justify-center text-2xl leading-none" aria-label="Close video player">&times;</button>
+            </div>
+            <div id="videoPlayerWrap" class="p-4 sm:p-6 bg-black flex items-center justify-center select-none">
+                <video
+                    id="studentVideoPlayer"
+                    controls
+                    controlsList="nodownload"
+                    disablePictureInPicture
+                    playsinline
+                    preload="metadata"
+                    class="hidden w-full max-h-[70vh] rounded-xl bg-black"
+                ></video>
+                <div id="studentIframeWrap" class="hidden w-full aspect-video rounded-xl overflow-hidden bg-black">
+                    <iframe id="studentVideoIframe" class="w-full h-full border-0" allow="autoplay; fullscreen; picture-in-picture" allowfullscreen></iframe>
+                </div>
+            </div>
+        </div>
+    </div>
+
     <script type="module">
         import { showToast } from '/components/ui-components.js?v=1.6';
 
         const list = document.getElementById('materialsList');
+        const videoPlayerModal = document.getElementById('videoPlayerModal');
+        const modalVideoTitle = document.getElementById('modalVideoTitle');
+        const modalVideoDesc = document.getElementById('modalVideoDesc');
+        const videoPlayerWrap = document.getElementById('videoPlayerWrap');
+        const studentVideoPlayer = document.getElementById('studentVideoPlayer');
+        const studentIframeWrap = document.getElementById('studentIframeWrap');
+        const studentVideoIframe = document.getElementById('studentVideoIframe');
+        const closeVideoModalBtn = document.getElementById('closeVideoModalBtn');
+
+        const VIDEO_EXT_RE = /\.(mp4|webm|ogv|mov|m4v)(\?|#|$)/i;
+        let loadedMaterials = [];
+
+        function isVideoMaterial(item) {
+            if (!item) return false;
+            if (item.type === 'video') return true;
+            const url = item.fileUrl || item.link || '';
+            return VIDEO_EXT_RE.test(url);
+        }
+
+        function toEmbedVideoUrl(rawUrl) {
+            try {
+                const parsed = new URL(rawUrl);
+                const host = parsed.hostname.replace(/^www\./i, '').toLowerCase();
+                if (host === 'youtube.com' || host === 'm.youtube.com') {
+                    const v = parsed.searchParams.get('v');
+                    if (v) return `https://www.youtube-nocookie.com/embed/${encodeURIComponent(v)}?rel=0`;
+                    const embedMatch = parsed.pathname.match(/^\/embed\/([^/?#]+)/);
+                    if (embedMatch) return `https://www.youtube-nocookie.com/embed/${encodeURIComponent(embedMatch[1])}?rel=0`;
+                }
+                if (host === 'youtu.be') {
+                    const id = parsed.pathname.replace(/^\//, '').split('/')[0];
+                    if (id) return `https://www.youtube-nocookie.com/embed/${encodeURIComponent(id)}?rel=0`;
+                }
+                if (host === 'vimeo.com') {
+                    const id = parsed.pathname.replace(/^\//, '').split('/')[0];
+                    if (/^\d+$/.test(id)) return `https://player.vimeo.com/video/${id}`;
+                }
+                if (host === 'drive.google.com') {
+                    const fileMatch = parsed.pathname.match(/\/file\/d\/([^/]+)/);
+                    if (fileMatch) return `https://drive.google.com/file/d/${encodeURIComponent(fileMatch[1])}/preview`;
+                }
+            } catch {
+                return null;
+            }
+            return null;
+        }
+
+        function openVideoModal(item) {
+            const url = safeUrl(item.fileUrl || item.link);
+            if (url === '#') {
+                showToast('Video source is unavailable', 'error');
+                return;
+            }
+            modalVideoTitle.textContent = item.title || 'Recorded Lecture';
+            modalVideoDesc.textContent = item.description
+                ? `${item.description} • Watch only`
+                : 'Watch only • Video downloads are disabled';
+
+            const embedUrl = toEmbedVideoUrl(url);
+            if (embedUrl) {
+                studentVideoPlayer.pause();
+                studentVideoPlayer.removeAttribute('src');
+                studentVideoPlayer.classList.add('hidden');
+                studentVideoIframe.src = embedUrl;
+                studentIframeWrap.classList.remove('hidden');
+            } else {
+                studentVideoIframe.src = '';
+                studentIframeWrap.classList.add('hidden');
+                studentVideoPlayer.src = url;
+                studentVideoPlayer.classList.remove('hidden');
+                studentVideoPlayer.load();
+            }
+            videoPlayerModal.classList.remove('hidden');
+        }
+
+        function closeVideoModal() {
+            studentVideoPlayer.pause();
+            studentVideoPlayer.removeAttribute('src');
+            studentVideoPlayer.load();
+            studentVideoIframe.src = '';
+            videoPlayerModal.classList.add('hidden');
+        }
+
+        // Prevent context-menu "Save video as..." on the video player container
+        videoPlayerWrap.addEventListener('contextmenu', (e) => e.preventDefault());
+        studentVideoPlayer.addEventListener('contextmenu', (e) => e.preventDefault());
+        closeVideoModalBtn.addEventListener('click', closeVideoModal);
+        videoPlayerModal.addEventListener('click', (e) => {
+            if (e.target === videoPlayerModal) closeVideoModal();
+        });
+        document.addEventListener('keydown', (e) => {
+            if (e.key === 'Escape' && !videoPlayerModal.classList.contains('hidden')) {
+                closeVideoModal();
+            }
+        });
+
+        list.addEventListener('click', (e) => {
+            const btn = e.target.closest('button[data-action="watch-video"]');
+            if (!btn) return;
+            const item = loadedMaterials.find(m => String(m._id) === String(btn.dataset.id));
+            if (item) openVideoModal(item);
+        });
 
         function escapeHtml(val) {
             return String(val ?? '')
@@ -73,7 +207,8 @@
                     throw new Error();
                 }
                 const { materials } = await res.json();
-                renderMaterials(materials || []);
+                loadedMaterials = materials || [];
+                renderMaterials(loadedMaterials);
             } catch (err) {
                 list.innerHTML = '<p class="text-center text-red-500 py-10 font-bold">Failed to load materials.</p>';
             }
@@ -128,25 +263,36 @@
                     <div class="divide-y divide-gray-100">
                         ${group.items.map(item => {
                             const href = safeUrl(item.fileUrl || item.link);
+                            const isVideo = isVideoMaterial(item);
+                            const iconBoxClass = isVideo
+                                ? 'bg-purple-50 border-purple-100 text-purple-600'
+                                : 'bg-white border-gray-100 text-blue-600';
                             return `
-                            <div class="p-5 flex justify-between items-center hover:bg-gray-50 transition group">
-                                <div class="flex items-center">
-                                    <div class="w-12 h-12 bg-white border border-gray-100 text-blue-600 rounded-2xl flex items-center justify-center mr-4 shadow-sm group-hover:scale-110 transition">
-                                        <i class="${getFileIcon(item.fileUrl || item.type)} text-xl"></i>
+                            <div class="p-5 flex justify-between items-center gap-4 hover:bg-gray-50 transition group">
+                                <div class="flex items-center min-w-0">
+                                    <div class="w-12 h-12 border ${iconBoxClass} rounded-2xl flex items-center justify-center mr-4 shadow-sm group-hover:scale-110 transition shrink-0">
+                                        <i class="${getFileIcon(item.fileUrl || item.link || item.type, isVideo)} text-xl"></i>
                                     </div>
-                                    <div>
-                                        <p class="font-bold text-gray-900">${escapeHtml(item.title)}</p>
+                                    <div class="min-w-0">
+                                        <div class="flex items-center gap-2 flex-wrap">
+                                            <p class="font-bold text-gray-900 truncate">${escapeHtml(item.title)}</p>
+                                            ${isVideo ? '<span class="px-2 py-0.5 rounded-full text-[10px] font-black uppercase bg-purple-100 text-purple-700">Recorded Video</span>' : ''}
+                                        </div>
                                         <p class="text-[10px] text-gray-400 uppercase font-black tracking-widest mt-0.5">
                                             ${new Date(item.createdAt).toLocaleDateString()} • ${escapeHtml(item.description || 'No description')}
                                         </p>
                                     </div>
                                 </div>
-                                <div class="flex items-center gap-2">
-                                    ${href !== '#' ? `
-                                        <a href="${escapeHtml(href)}" target="_blank" rel="noopener noreferrer" download class="w-10 h-10 flex items-center justify-center rounded-xl bg-blue-50 text-blue-600 hover:bg-blue-600 hover:text-white transition active:scale-95 shadow-sm shadow-blue-100">
-                                            <i class="fa-solid fa-cloud-arrow-down text-lg"></i>
-                                        </a>
-                                    ` : `
+                                <div class="flex items-center gap-2 shrink-0">
+                                    ${href !== '#' ? (
+                                        isVideo
+                                            ? `<button type="button" data-action="watch-video" data-id="${escapeHtml(item._id)}" class="px-4 py-2.5 flex items-center justify-center gap-2 rounded-xl bg-purple-600 text-white text-xs font-black uppercase tracking-wider hover:bg-purple-700 transition active:scale-95 shadow-sm shadow-purple-200">
+                                                <i class="fa-solid fa-circle-play text-sm pointer-events-none"></i> Watch Video
+                                               </button>`
+                                            : `<a href="${escapeHtml(href)}" target="_blank" rel="noopener noreferrer" download class="w-10 h-10 flex items-center justify-center rounded-xl bg-blue-50 text-blue-600 hover:bg-blue-600 hover:text-white transition active:scale-95 shadow-sm shadow-blue-100" title="Download Resource">
+                                                <i class="fa-solid fa-cloud-arrow-down text-lg"></i>
+                                               </a>`
+                                    ) : `
                                         <span class="text-[10px] font-bold text-gray-400 uppercase">Unavailable</span>
                                     `}
                                 </div>
@@ -158,9 +304,16 @@
             `).join('');
         }
 
-        function getFileIcon(path = '') {
+        function getFileIcon(path = '', isVideo = false) {
+            if (isVideo) return 'fa-solid fa-film';
             const ext = String(path).split('.').pop().toLowerCase().split('?')[0];
             switch (ext) {
+                case 'mp4':
+                case 'webm':
+                case 'ogv':
+                case 'mov':
+                case 'm4v':
+                case 'video': return 'fa-solid fa-film';
                 case 'pdf': return 'fa-solid fa-file-pdf';
                 case 'doc':
                 case 'docx': return 'fa-solid fa-file-word';

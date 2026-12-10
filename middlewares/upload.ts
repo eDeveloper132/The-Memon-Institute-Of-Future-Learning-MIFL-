@@ -29,6 +29,32 @@ const CHAT_EXTENSIONS = new Set([
     '.docx',
 ]);
 
+export const VIDEO_MIME_TYPES = [
+    'video/mp4',
+    'video/webm',
+    'video/ogg',
+    'video/quicktime',
+    'video/x-m4v',
+];
+
+export const VIDEO_EXTENSIONS = new Set([
+    '.mp4',
+    '.webm',
+    '.ogv',
+    '.mov',
+    '.m4v',
+]);
+
+const MATERIAL_MIME_TYPES = [
+    ...CHAT_MIME_TYPES,
+    ...VIDEO_MIME_TYPES,
+];
+
+const MATERIAL_EXTENSIONS = new Set([
+    ...CHAT_EXTENSIONS,
+    ...VIDEO_EXTENSIONS,
+]);
+
 function createFileFilter(allowedMimes: string[], allowedExts: Set<string>, label: string) {
     return (_req: Request, file: Express.Multer.File, cb: multer.FileFilterCallback) => {
         const ext = path.extname(file.originalname || '').toLowerCase();
@@ -46,8 +72,18 @@ function createFileFilter(allowedMimes: string[], allowedExts: Set<string>, labe
 
 export const chatUpload = multer({
     storage,
-    limits: { fileSize: 10 * 1024 * 1024 }, // 10MB max for chat/material attachments
+    limits: { fileSize: 10 * 1024 * 1024 }, // 10MB max for chat attachments
     fileFilter: createFileFilter(CHAT_MIME_TYPES, CHAT_EXTENSIONS, 'JPG, PNG, GIF, WEBP, PDF, DOC, DOCX'),
+});
+
+export const materialUpload = multer({
+    storage,
+    limits: { fileSize: 100 * 1024 * 1024 }, // Up to 100MB for recorded videos & study materials
+    fileFilter: createFileFilter(
+        MATERIAL_MIME_TYPES,
+        MATERIAL_EXTENSIONS,
+        'JPG, PNG, GIF, WEBP, PDF, DOC, DOCX, MP4, WEBM, OGV, MOV, M4V'
+    ),
 });
 
 export const avatarUpload = multer({
